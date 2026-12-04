@@ -3,9 +3,14 @@
 namespace App\Http\Controllers\Admin;
 
 use App\Http\Controllers\Controller;
+use App\Models\InboundKoliUnit;
+use App\Models\OutboundKoliScan;
 use App\Models\OutboundQcSession;
 use App\Models\OutboundQcSessionItem;
 use App\Models\OutboundTransaction;
+use App\Support\GbKoliStock;
+use App\Support\InboundScanStatus;
+use App\Support\OutboundKoliService;
 use App\Support\OutboundManualQcStatus;
 use App\Support\OutboundManualStockPlanner;
 use App\Support\Permission;
@@ -150,6 +155,8 @@ class OutboundManualQcController extends Controller
             'session_id' => ['required', 'integer', 'exists:outbound_qc_sessions,id'],
             'code' => ['required', 'string'],
             'qty' => ['nullable', 'integer', 'min:1'],
+            'open_box' => ['nullable', 'boolean'],
+            'confirm_without_qr' => ['nullable', 'boolean'],
         ]);
 
         $code = trim((string) $validated['code']);
@@ -183,6 +190,27 @@ class OutboundManualQcController extends Controller
                 ->lockForUpdate()
                 ->get();
 
+            $isMainWarehouse = OutboundKoliService::isMainWarehouseOrder($transaction);
+            if (str_starts_with(strtoupper($code), 'INB~')) {
+                if (!$isMainWarehouse) {
+                    DB::rollBack();
+                    return response()->json(['message' => 'QR koli hanya dipakai untuk order manual Gudang Besar. Untuk order Gudang Display scan barcode SKU.'], 422);
+                }
+
+                $result = $this->scanKoliUnit($transaction, $session, $items, $code, $request->boolean('open_box'));
+                if ($result instanceof \Illuminate\Http\JsonResponse) {
+                    DB::rollBack();
+                    return $result;
+                }
+
+                DB::commit();
+
+                return response()->json([
+                    'message' => $result,
+                    'transaction' => $this->serializeTransactionDetail($this->loadTransaction($session->outbound_transaction_id)),
+                ]);
+            }
+
             $target = $items->first(function (OutboundQcSessionItem $row) use ($code) {
                 return strtolower((string) $row->sku) === strtolower($code);
             });
@@ -205,6 +233,25 @@ class OutboundManualQcController extends Controller
                         'attempt' => $qty,
                     ]],
                 ], 422);
+            }
+
+            if ($isMainWarehouse && !$request->boolean('confirm_without_qr')) {
+                // Dus utuh wajib lewat QR koli; scan SKU dipakai untuk stok tanpa rincian (stok lama / dus dibuka).
+                $gb = GbKoliStock::forItem((int) $target->item_id);
+                $pendingSku = $this->pendingSkuQty($transaction, $target);
+                $available = max(0, (int) $gb['untracked_qty'] - $pendingSku);
+                if ($qty > $available) {
+                    DB::rollBack();
+                    return response()->json([
+                        'message' => sprintf(
+                            'Stok ecer (tanpa QR koli) SKU %s tinggal %d pcs (koli ber-QR: %s). Dus utuh wajib discan QR koli. Lanjutkan scan SKU hanya bila QR dus hilang/rusak.',
+                            $target->sku,
+                            $available,
+                            $gb['koli_breakdown'] ? \App\Support\KoliBreakdown::label($gb['koli_breakdown']) : '-'
+                        ),
+                        'action' => 'confirm_without_qr',
+                    ], 409);
+                }
             }
 
             $target->scanned_qty = $scanned + $qty;
@@ -366,6 +413,7 @@ class OutboundManualQcController extends Controller
 
             OutboundQcSessionItem::where('outbound_qc_session_id', $session->id)
                 ->update(['scanned_qty' => 0]);
+            OutboundKoliService::releaseFor((int) $transaction->id);
 
             $session->reset_count = (int) ($session->reset_count ?? 0) + 1;
             $session->reset_by = auth()->id();
@@ -396,6 +444,113 @@ class OutboundManualQcController extends Controller
             'message' => 'QC outbound manual berhasil direset.',
             'transaction' => $this->serializeTransactionDetail($transaction),
         ]);
+    }
+
+    /**
+     * Scan QR koli inbound untuk order manual Gudang Besar. Mengembalikan pesan sukses atau response error.
+     *
+     * @return string|\Illuminate\Http\JsonResponse
+     */
+    private function scanKoliUnit(OutboundTransaction $transaction, OutboundQcSession $session, $items, string $code, bool $openBox)
+    {
+        $unit = InboundKoliUnit::with('transaction')
+            ->where('code', $code)
+            ->lockForUpdate()
+            ->first();
+
+        if (!$unit) {
+            return response()->json(['message' => 'QR koli tidak ditemukan.'], 422);
+        }
+
+        if ((int) ($unit->transaction?->warehouse_id ?? 0) !== (int) $transaction->warehouse_id
+            || !in_array((string) ($unit->transaction?->status ?? ''), [InboundScanStatus::COMPLETED, 'approved'], true)) {
+            return response()->json(['message' => 'QR koli ini bukan stok Gudang Besar yang sudah diterima.'], 422);
+        }
+
+        if ((int) ($unit->reserved_outbound_id ?? 0) === (int) $transaction->id) {
+            return response()->json(['message' => "QR koli {$unit->code} sudah discan untuk order ini."], 422);
+        }
+
+        if (($unit->status ?? '') !== InboundKoliUnit::STATUS_AVAILABLE) {
+            return response()->json(['message' => match ((string) $unit->status) {
+                InboundKoliUnit::STATUS_NOT_RECEIVED => 'QR koli ini tidak tercatat diterima saat penerimaan.',
+                InboundKoliUnit::STATUS_SHIPPED, InboundKoliUnit::STATUS_OPENED => 'QR koli ini sudah keluar lewat order manual lain.',
+                InboundKoliUnit::STATUS_MISSING => 'QR koli ini ditandai sudah tidak ada di gudang. Bila dusnya ditemukan, kembalikan statusnya di laporan Rincian Koli Gudang Besar.',
+                InboundKoliUnit::STATUS_COMPLETED => 'QR koli ini sudah dipindah lewat transfer gudang.',
+                default => (int) ($unit->reserved_outbound_id ?? 0) > 0
+                    ? 'QR koli ini sedang dipakai order manual lain.'
+                    : 'QR koli ini sedang dipakai transfer gudang.',
+            }], 422);
+        }
+
+        $target = $items->first(fn (OutboundQcSessionItem $row) => (int) $row->item_id === (int) $unit->item_id);
+        if (!$target) {
+            return response()->json(['message' => "SKU {$unit->sku} pada QR koli tidak ada di order ini."], 422);
+        }
+
+        $remaining = (int) $target->expected_qty - (int) $target->scanned_qty;
+        if ($remaining <= 0) {
+            return response()->json(['message' => "Qty SKU {$target->sku} sudah terpenuhi."], 422);
+        }
+
+        $unitQty = (int) $unit->qty;
+        $isOpened = false;
+        $takeQty = $unitQty;
+        if ($unitQty > $remaining) {
+            if (!$openBox) {
+                return response()->json([
+                    'message' => "Isi dus {$unitQty} pcs melebihi sisa kebutuhan SKU {$target->sku} ({$remaining} pcs). Buka dus dan ambil {$remaining} pcs? Sisa ".($unitQty - $remaining).' pcs tetap di Gudang Besar sebagai stok ecer.',
+                    'action' => 'confirm_open_box',
+                    'details' => [
+                        'code' => $unit->code,
+                        'sku' => $target->sku,
+                        'unit_qty' => $unitQty,
+                        'take_qty' => $remaining,
+                    ],
+                ], 409);
+            }
+            $isOpened = true;
+            $takeQty = $remaining;
+        }
+
+        OutboundKoliScan::create([
+            'outbound_transaction_id' => $transaction->id,
+            'inbound_koli_unit_id' => $unit->id,
+            'item_id' => $unit->item_id,
+            'unit_qty' => $unitQty,
+            'qty' => $takeQty,
+            'is_opened' => $isOpened,
+            'scanned_by' => auth()->id(),
+            'scanned_at' => now(),
+        ]);
+
+        $unit->status = InboundKoliUnit::STATUS_RESERVED;
+        $unit->reserved_outbound_id = $transaction->id;
+        $unit->save();
+
+        $target->scanned_qty = (int) $target->scanned_qty + $takeQty;
+        $target->save();
+
+        $session->last_scanned_by = auth()->id();
+        $session->last_scanned_at = now();
+        $session->save();
+
+        if (($transaction->status ?? '') !== OutboundManualQcStatus::QC_SCANNING) {
+            $transaction->status = OutboundManualQcStatus::QC_SCANNING;
+            $transaction->save();
+        }
+
+        return $isOpened
+            ? "Dus {$unit->code} dibuka, diambil {$takeQty} pcs."
+            : "QR koli {$unit->code} berhasil discan ({$takeQty} pcs).";
+    }
+
+    /** Qty SKU yang sudah discan tanpa QR di order ini (belum memotong stok). */
+    private function pendingSkuQty(OutboundTransaction $transaction, OutboundQcSessionItem $target): int
+    {
+        $viaQr = OutboundKoliService::scannedQtyByItem((int) $transaction->id)[(int) $target->item_id] ?? 0;
+
+        return max(0, (int) $target->scanned_qty - (int) $viaQr);
     }
 
     private function syncSessionItems(OutboundQcSession $session, OutboundTransaction $transaction): void
@@ -519,6 +674,19 @@ class OutboundManualQcController extends Controller
                 'scanned_qty' => $scannedQty,
                 'remaining_qty' => max(0, $expectedQty - $scannedQty),
             ],
+            'uses_koli_qr' => OutboundKoliService::isMainWarehouseOrder($transaction),
+            'koli_scans' => OutboundKoliScan::with('unit:id,code,sku,koli_no')
+                ->where('outbound_transaction_id', $transaction->id)
+                ->orderBy('id')
+                ->get()
+                ->map(fn (OutboundKoliScan $scan) => [
+                    'code' => (string) ($scan->unit?->code ?? ''),
+                    'sku' => (string) ($scan->unit?->sku ?? ''),
+                    'unit_qty' => (int) $scan->unit_qty,
+                    'qty' => (int) $scan->qty,
+                    'is_opened' => (bool) $scan->is_opened,
+                ])
+                ->values(),
             'items' => $items->map(function ($row) use ($hasSessionItems, $transaction) {
                 if ($hasSessionItems) {
                     return [

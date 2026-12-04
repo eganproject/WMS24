@@ -5,11 +5,13 @@ namespace App\Http\Controllers\Mobile;
 use App\Http\Controllers\Controller;
 use App\Models\DamagedGood;
 use App\Models\DamagedGoodItem;
+use App\Models\InboundKoliUnit;
 use App\Models\InboundScanSession;
 use App\Models\InboundScanSessionItem;
 use App\Models\InboundTransaction;
 use App\Support\InboundKoliUnitService;
 use App\Support\InboundScanStatus;
+use App\Support\KoliBreakdown;
 use App\Support\StockService;
 use App\Support\WarehouseService;
 use Illuminate\Http\Request;
@@ -101,12 +103,26 @@ class InboundScanController extends Controller
 
                 $session = $transaction->scanSession;
                 if (!$session) {
+                    $usesQr = $this->usesQrScan($transaction);
+                    if ($usesQr && !$transaction->qr_printed_at) {
+                        DB::rollBack();
+                        return response()->json([
+                            'message' => 'QR koli penerimaan ini belum dicetak (atau perlu dicetak ulang karena rincian koli berubah). Cetak QR koli dulu, tempel di setiap dus, lalu mulai scan.',
+                        ], 422);
+                    }
+
                     $session = InboundScanSession::create([
                         'inbound_transaction_id' => $transaction->id,
                         'started_by' => auth()->id(),
                         'started_at' => now(),
+                        'scan_mode' => $usesQr ? InboundScanSession::MODE_QR : InboundScanSession::MODE_LEGACY,
                     ]);
                     $this->syncSessionItems($session, $transaction);
+                    if ($usesQr) {
+                        // Pastikan setiap koli punya baris QR sebelum discan.
+                        $transaction->setRelation('scanSession', $session);
+                        app(InboundKoliUnitService::class)->syncForTransaction($transaction);
+                    }
                 } elseif ($session->items->isEmpty()) {
                     $this->syncSessionItems($session, $transaction);
                 }
@@ -200,6 +216,37 @@ class InboundScanController extends Controller
                 ], 422);
             }
 
+            $scannedUnit = null;
+            if ($session->isQrMode() && ($target->input_unit ?: 'koli') === 'koli') {
+                // Mode QR: setiap koli wajib discan dari label QR-nya, dan tiap QR hanya sekali.
+                if ($parsedCode['koli_no'] === null) {
+                    DB::rollBack();
+                    return response()->json([
+                        'message' => 'Scan QR koli pada label dus, bukan barcode SKU.',
+                    ], 422);
+                }
+
+                $scannedUnit = InboundKoliUnit::query()
+                    ->where('inbound_transaction_id', $transaction->id)
+                    ->where('item_id', $target->item_id)
+                    ->where('koli_no', $parsedCode['koli_no'])
+                    ->lockForUpdate()
+                    ->first();
+                if (!$scannedUnit) {
+                    DB::rollBack();
+                    return response()->json([
+                        'message' => 'QR koli tidak dikenal untuk penerimaan ini. Pastikan label yang dipakai hasil cetak terbaru.',
+                    ], 422);
+                }
+                if ($scannedUnit->scanned_at) {
+                    DB::rollBack();
+                    return response()->json([
+                        'message' => "QR koli {$scannedUnit->koli_no} SKU {$target->sku} sudah discan sebelumnya.",
+                    ], 422);
+                }
+            }
+
+            $scanQty = $scannedUnit ? (int) $scannedUnit->qty : (int) $target->qty_per_koli;
             $nextScannedKoli = (int) $target->scanned_koli + 1;
             $willOverScan = $nextScannedKoli > (int) $target->expected_koli;
             if ($willOverScan) {
@@ -213,14 +260,20 @@ class InboundScanController extends Controller
                         'expected_qty' => (int) $target->expected_qty,
                         'scanned_qty' => (int) $target->scanned_qty,
                         'next_scanned_koli' => $nextScannedKoli,
-                        'next_scanned_qty' => (int) $target->scanned_qty + (int) $target->qty_per_koli,
+                        'next_scanned_qty' => (int) $target->scanned_qty + $scanQty,
                     ]],
                 ], 422);
             }
 
             $target->scanned_koli = $nextScannedKoli;
-            $target->scanned_qty = (int) $target->scanned_qty + (int) $target->qty_per_koli;
+            $target->scanned_qty = (int) $target->scanned_qty + $scanQty;
             $target->save();
+
+            if ($scannedUnit) {
+                $scannedUnit->scanned_at = now();
+                $scannedUnit->scanned_by = auth()->id();
+                $scannedUnit->save();
+            }
 
             $session->last_scanned_by = auth()->id();
             $session->last_scanned_at = now();
@@ -309,6 +362,7 @@ class InboundScanController extends Controller
                         default => 'under',
                     };
                     $variance[] = [
+                        'missing_label' => $session->isQrMode() ? $this->unscannedKoliLabel($transaction, $item) : '',
                         'sku' => $item->sku,
                         'input_unit' => $item->input_unit ?: 'koli',
                         'type' => $type,
@@ -438,6 +492,10 @@ class InboundScanController extends Controller
                 'scanned_qty' => 0,
                 'scanned_koli' => 0,
             ]);
+            InboundKoliUnit::where('inbound_transaction_id', $transaction->id)->update([
+                'scanned_at' => null,
+                'scanned_by' => null,
+            ]);
 
             $session->reset_count = (int) ($session->reset_count ?? 0) + 1;
             $session->reset_by = auth()->id();
@@ -537,10 +595,21 @@ class InboundScanController extends Controller
             if ($inputUnit === 'pcs') {
                 $koli = $qty;
                 $qtyPerKoli = 1;
+                $consistent = $qty > 0;
             } else {
-                $qtyPerKoli = $koli > 0 ? (int) ($qty / $koli) : 0;
+                // Multi isi/koli: qty_per_koli di sesi hanya acuan (isi pertama); qty scan diambil dari QR tiap koli.
+                $breakdown = $row->koliBreakdown();
+                $qtyPerKoli = (int) ($breakdown[0]['qty_per_koli'] ?? 0);
+                $consistent = $breakdown !== null
+                    && KoliBreakdown::totalQty($breakdown) === $qty
+                    && KoliBreakdown::totalKoli($breakdown) === $koli;
+                if (KoliBreakdown::isMixed($breakdown) && !$session->isQrMode()) {
+                    throw ValidationException::withMessages([
+                        'transaction' => "SKU {$item->sku} punya isi/koli campur dan wajib discan lewat QR koli.",
+                    ]);
+                }
             }
-            if ($qty <= 0 || $koli <= 0 || $qtyPerKoli <= 0 || ($koli * $qtyPerKoli) !== $qty) {
+            if (!$consistent || $koli <= 0 || $qtyPerKoli <= 0) {
                 throw ValidationException::withMessages([
                     'transaction' => $inputUnit === 'pcs'
                         ? "Data inbound untuk SKU {$item->sku} tidak konsisten. Periksa qty dan satuan input."
@@ -574,6 +643,7 @@ class InboundScanController extends Controller
             return [
                 'valid' => true,
                 'sku' => $code,
+                'koli_no' => null,
             ];
         }
 
@@ -609,7 +679,36 @@ class InboundScanController extends Controller
         return [
             'valid' => true,
             'sku' => $sku,
+            'koli_no' => (int) $koliNo,
         ];
+    }
+
+    /**
+     * Penerimaan barang (receipt) yang punya koli memakai scan QR wajib. Retur/inbound manual tetap scan SKU.
+     */
+    private function usesQrScan(InboundTransaction $transaction): bool
+    {
+        if ($transaction->type !== 'receipt') {
+            return false;
+        }
+
+        return $transaction->items->contains(fn ($row) => ($row->input_unit ?: 'koli') === 'koli');
+    }
+
+    /** Rincian koli yang belum discan, contoh "2 koli × 20". */
+    private function unscannedKoliLabel(InboundTransaction $transaction, InboundScanSessionItem $item): string
+    {
+        $groups = InboundKoliUnit::query()
+            ->where('inbound_transaction_id', $transaction->id)
+            ->where('item_id', $item->item_id)
+            ->whereNull('scanned_at')
+            ->get(['qty'])
+            ->countBy('qty')
+            ->map(fn ($koli, $qty) => ['qty_per_koli' => (int) $qty, 'koli' => (int) $koli])
+            ->values()
+            ->all();
+
+        return $groups === [] ? '' : KoliBreakdown::label($groups);
     }
 
     private function serializeTransactionSummary(InboundTransaction $transaction): array
@@ -655,6 +754,12 @@ class InboundScanController extends Controller
         $items = $hasSessionItems
             ? $sessionItems
             : ($transaction->relationLoaded('items') ? $transaction->items : $transaction->items()->with('item')->get());
+
+        $transactionItems = $transaction->relationLoaded('items') ? $transaction->items : $transaction->items()->get();
+        $breakdownLabels = $transactionItems
+            ->filter(fn ($row) => KoliBreakdown::isMixed($row->koliBreakdown()))
+            ->mapWithKeys(fn ($row) => [(int) $row->item_id => KoliBreakdown::label($row->koliBreakdown())])
+            ->all();
 
         if ($hasSessionItems) {
             $expectedQty = (int) $items->sum('expected_qty');
@@ -702,12 +807,15 @@ class InboundScanController extends Controller
                 'scanned_koli' => $scannedKoli,
                 'remaining_koli' => max(0, $expectedKoli - $scannedKoli),
             ],
+            'scan_mode' => $session?->scan_mode,
+            'qr_required' => $session ? $session->isQrMode() : $this->usesQrScan($transaction),
             'items' => $hasSessionItems
-                ? $items->map(function (InboundScanSessionItem $item) {
+                ? $items->map(function (InboundScanSessionItem $item) use ($breakdownLabels) {
                     return [
                         'sku' => $item->sku,
                         'item_name' => $item->item_name,
                         'input_unit' => $item->input_unit ?: 'koli',
+                        'koli_breakdown_label' => $breakdownLabels[(int) $item->item_id] ?? '',
                         'qty_per_koli' => (int) $item->qty_per_koli,
                         'expected_qty' => (int) $item->expected_qty,
                         'expected_koli' => (int) $item->expected_koli,
@@ -738,6 +846,9 @@ class InboundScanController extends Controller
                         'sku' => $item?->sku ?? null,
                         'item_name' => $item?->name ?? null,
                         'input_unit' => $inputUnit,
+                        'koli_breakdown_label' => $inputUnit === 'koli' && KoliBreakdown::isMixed($row->koliBreakdown())
+                            ? KoliBreakdown::label($row->koliBreakdown())
+                            : '',
                         'qty_per_koli' => $qtyPerKoli,
                         'expected_qty' => $qty,
                         'expected_koli' => $koli,

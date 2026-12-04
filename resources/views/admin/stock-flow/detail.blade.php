@@ -368,7 +368,12 @@
                                                 <td><span class="badge {{ ($row->input_unit ?? 'koli') === 'pcs' ? 'badge-light-info' : 'badge-light-primary' }}">{{ strtoupper($row->input_unit ?? 'koli') }}</span></td>
                                                 <td class="text-end">{{ number_format(($row->input_unit ?? 'koli') === 'pcs' ? (int) $row->qty : (int) $row->koli, 0, ',', '.') }}</td>
                                             @else
-                                                <td class="text-end">{{ ($row->koli ?? 0) > 0 ? number_format((int) $row->koli, 0, ',', '.') : '-' }}</td>
+                                                <td class="text-end">
+                                                    {{ ($row->koli ?? 0) > 0 ? number_format((int) $row->koli, 0, ',', '.') : '-' }}
+                                                    @if(method_exists($row, 'koliBreakdown') && \App\Support\KoliBreakdown::isMixed($row->koliBreakdown()))
+                                                        <div class="text-muted fs-8 text-nowrap">{{ \App\Support\KoliBreakdown::label($row->koliBreakdown()) }}</div>
+                                                    @endif
+                                                </td>
                                             @endif
                                         @endif
                                         <td class="text-end fw-bold">{{ number_format((int) $row->qty, 0, ',', '.') }}</td>
@@ -587,7 +592,12 @@
                             <tr>
                                 <td>{{ $row->item?->sku }} - {{ $row->item?->name }}</td>
                                 @if(!empty($showKoli ?? false))
-                                    <td>{{ $row->koli ?? '-' }}</td>
+                                    <td>
+                                        {{ $row->koli ?? '-' }}
+                                        @if(method_exists($row, 'koliBreakdown') && \App\Support\KoliBreakdown::isMixed($row->koliBreakdown()))
+                                            <div class="text-muted fs-8">{{ \App\Support\KoliBreakdown::label($row->koliBreakdown()) }}</div>
+                                        @endif
+                                    </td>
                                 @endif
                                 <td>{{ $row->qty }}</td>
                                 @if(!empty($scanSession ?? null))

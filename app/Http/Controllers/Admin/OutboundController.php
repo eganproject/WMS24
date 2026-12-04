@@ -899,6 +899,8 @@ class OutboundController extends Controller
                 StockService::rollbackBySource('outbound', $tx->id);
                 StockMutation::where('source_type', 'outbound')->where('source_id', $tx->id)->delete();
             }
+            // QR koli Gudang Besar yang dipakai order ini kembali tersedia.
+            \App\Support\OutboundKoliService::releaseFor((int) $tx->id);
             // Foreign keys cascade only this transaction's items and QC session/items.
             $tx->delete();
 
@@ -981,6 +983,9 @@ class OutboundController extends Controller
                         'created_by' => auth()->id(),
                     ]);
                 }
+
+                // QR koli yang discan saat QC: dus utuh keluar, dus dibuka sisanya jadi stok tanpa rincian.
+                \App\Support\OutboundKoliService::finalizeFor((int) $tx->id);
 
                 $tx->status = OutboundManualQcStatus::APPROVED;
                 $tx->approved_at = $approvedAt;

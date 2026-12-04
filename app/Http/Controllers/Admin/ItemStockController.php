@@ -116,7 +116,11 @@ class ItemStockController extends Controller
                 ->groupBy('sku')
                 ->pluck('locked_qty', 'sku');
 
-        $data = $items->map(function ($i) use ($defaultId, $displayId, $damagedId, $lockedStockBySku) {
+        $gbKoliByItem = \App\Support\GbKoliStock::forItems(
+            $items->reject(fn ($i) => $i->isBundle())->pluck('id')->map(fn ($id) => (int) $id)->all()
+        );
+
+        $data = $items->map(function ($i) use ($defaultId, $displayId, $damagedId, $lockedStockBySku, $gbKoliByItem) {
             $stocks = $i->stocks?->keyBy('warehouse_id') ?? collect();
             $baseSafety = (int) ($i->safety_stock ?? 0);
             $isBundle = $i->isBundle();
@@ -167,6 +171,11 @@ class ItemStockController extends Controller
                 'stock_main' => $stockMain,
                 'stock_main_koli' => $mainKoliFull,
                 'stock_main_koli_remainder' => $mainKoliRemainder,
+                // Rincian koli Gudang Besar dari QR koli penerimaan; tanpa rincian = stok lama/dus dibuka.
+                'gb_koli_breakdown' => $isBundle ? [] : ($gbKoliByItem->get($i->id)['koli_breakdown'] ?? []),
+                'gb_koli_untracked' => $isBundle ? null : ($gbKoliByItem->get($i->id)['untracked_qty'] ?? $stockMain),
+                'gb_koli_qty' => $isBundle ? null : ($gbKoliByItem->get($i->id)['koli_qty'] ?? 0),
+                'gb_koli_mismatch' => !$isBundle && (bool) ($gbKoliByItem->get($i->id)['mismatch'] ?? false),
                 'stock_display' => $stockDisplay,
                 'stock_locked' => $stockLocked,
                 'stock_after_picking' => $stockAfterPicking,

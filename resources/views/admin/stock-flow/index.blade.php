@@ -790,6 +790,9 @@
     const canCreateDefault = {{ $canCreateDefault ? 'true' : 'false' }};
     const enableKoli = {{ !empty($enableKoli ?? false) ? 'true' : 'false' }};
     const enableInputUnitSelect = {{ !empty($enableInputUnitSelect ?? false) ? 'true' : 'false' }};
+    // Isi/koli per baris (multi isi/koli). allowMultiKoliSize: satu SKU boleh beberapa baris dengan isi berbeda.
+    const enableKoliSizeInput = {{ !empty($enableKoliSizeInput ?? false) ? 'true' : 'false' }};
+    const allowMultiKoliSize = {{ !empty($allowMultiKoliSize ?? false) ? 'true' : 'false' }};
     const pcsInputWarehouseIds = @json($pcsInputWarehouseIds ?? []);
     const koliFlowTypes = @json($koliFlowTypes ?? []);
     const koliRequiresDefaultWarehouse = {{ !empty($koliRequiresDefaultWarehouse ?? false) ? 'true' : 'false' }};
@@ -1119,7 +1122,7 @@
                             ${enhancedItemList ? `<td class="text-center text-muted fw-bold">${index + 1}</td>` : ''}
                             <td class="fw-bold">${escapeHtml(item.sku || '-')}</td>
                             <td>${escapeHtml(item.name || '-')}</td>
-                            ${showInput ? `<td class="text-end">${Number(enableInputUnitSelect ? inputAmount : item?.koli || 0).toLocaleString('id-ID')}${enableInputUnitSelect ? ` ${inputUnit}` : ''}</td>` : ''}
+                            ${showInput ? `<td class="text-end">${Number(enableInputUnitSelect ? inputAmount : item?.koli || 0).toLocaleString('id-ID')}${enableInputUnitSelect ? ` ${inputUnit}` : ''}${item?.koli_breakdown_label ? `<div class="text-muted fs-8 text-nowrap">${escapeHtml(item.koli_breakdown_label)}</div>` : ''}</td>` : ''}
                             <td class="text-end">${Number(item.qty || 0).toLocaleString('id-ID')}</td>
                             <td>${escapeHtml(item.note || '-')}</td>
                         </tr>
@@ -1167,6 +1170,7 @@
             itemsContainer?.querySelectorAll('.flow-item-select.is-invalid')?.forEach(el => { el.classList.remove('is-invalid'); });
             itemsContainer?.querySelectorAll('input[data-name="qty"].is-invalid')?.forEach(el => { el.classList.remove('is-invalid'); });
             itemsContainer?.querySelectorAll('input[data-name="koli"].is-invalid')?.forEach(el => { el.classList.remove('is-invalid'); });
+            itemsContainer?.querySelectorAll('input[data-name="qty_per_koli"].is-invalid')?.forEach(el => { el.classList.remove('is-invalid'); });
         };
 
         const hasMeaningfulItemRows = () => {
@@ -1183,10 +1187,16 @@
         const validateUniqueItems = () => {
             if (!itemsContainer) return true;
             const rows = Array.from(itemsContainer.querySelectorAll('.flow-item-row'));
+            // Dengan multi isi/koli, SKU yang sama boleh muncul lagi asalkan isi/kolinya berbeda.
+            const uniqueKey = (row) => {
+                const val = row.querySelector('.flow-item-select')?.value;
+                if (!val) return '';
+                if (!allowMultiKoliSize || getRowInputUnit(row) !== 'koli') return val;
+                return `${val}|${getRowKoliQty(row)}`;
+            };
             const counts = {};
             rows.forEach((row) => {
-                const selectEl = row.querySelector('.flow-item-select');
-                const val = selectEl?.value;
+                const val = uniqueKey(row);
                 if (val) {
                     counts[val] = (counts[val] || 0) + 1;
                 }
@@ -1194,7 +1204,7 @@
             let hasDuplicate = false;
             rows.forEach((row) => {
                 const selectEl = row.querySelector('.flow-item-select');
-                const val = selectEl?.value;
+                const val = uniqueKey(row);
                 const errEl = row.querySelector('[data-error-for="item_id"]');
                 if (selectEl && val && counts[val] > 1) {
                     hasDuplicate = true;
@@ -1216,6 +1226,24 @@
             const raw = opt?.getAttribute('data-koli-qty') || opt?.dataset?.koliQty || '';
             const val = parseInt(raw, 10);
             return Number.isFinite(val) ? val : 0;
+        };
+
+        // Isi/koli efektif baris: isian kolom isi/koli, atau isi standar master bila kosong.
+        const getRowKoliQty = (row) => {
+            const sizeEl = enableKoliSizeInput ? row?.querySelector('input[data-name="qty_per_koli"]') : null;
+            const raw = String(sizeEl?.value || '').trim();
+            if (/^[1-9]\d*$/.test(raw)) return Number(raw);
+            return getSelectedKoliQty(row?.querySelector('.flow-item-select'));
+        };
+
+        const fillDefaultKoliSize = (row, force = false) => {
+            if (!enableKoliSizeInput || !row) return;
+            const sizeEl = row.querySelector('input[data-name="qty_per_koli"]');
+            if (!sizeEl) return;
+            if (!force && sizeEl.value !== '' && sizeEl.dataset.auto !== '1') return;
+            const standard = getSelectedKoliQty(row.querySelector('.flow-item-select'));
+            sizeEl.value = standard > 0 ? String(standard) : '';
+            sizeEl.dataset.auto = '1';
         };
 
         const getPositiveIntValue = (inputEl) => {
@@ -1333,6 +1361,11 @@
                     koliEl.classList.remove('is-invalid');
                 }
             }
+            const sizeEl = row.querySelector('input[data-name="qty_per_koli"]');
+            if (sizeEl) {
+                sizeEl.disabled = !active;
+                if (!active) sizeEl.classList.remove('is-invalid');
+            }
 
             if (!active) {
                 setKoliInfo(row, 'Isi/Koli: -');
@@ -1366,9 +1399,13 @@
                 setKoliInfo(row, 'Isi/Koli: -');
                 return;
             }
-            const koliQty = getSelectedKoliQty(selectEl);
+            const koliQty = getRowKoliQty(row);
             const hasInput = !!qtyVal || !!koliVal;
 
+            const standardQty = getSelectedKoliQty(selectEl);
+            const sizeNote = enableKoliSizeInput && standardQty > 0 && koliQty !== standardQty
+                ? ` (standar ${standardQty})`
+                : '';
             if (koliQty <= 0) {
                 setQtyValidation(row, hasInput ? 'Isi/Koli item belum diset di master item.' : '');
                 setKoliInfo(row, 'Isi/Koli: belum diset di master item', hasInput ? 'danger' : 'muted');
@@ -1377,17 +1414,17 @@
 
             if (qtyVal && qtyVal % koliQty !== 0) {
                 setQtyValidation(row, `Qty harus kelipatan ${koliQty}.`);
-                setKoliInfo(row, `Isi/Koli: ${koliQty} pcs | Qty harus kelipatan ${koliQty}`, 'danger');
+                setKoliInfo(row, `Isi/Koli: ${koliQty} pcs${sizeNote} | Qty harus kelipatan ${koliQty}`, 'danger');
                 return;
             }
 
             setQtyValidation(row);
             if (qtyVal && qtyVal % koliQty === 0) {
-                setKoliInfo(row, `Isi/Koli: ${koliQty} pcs | ${qtyVal / koliQty} koli`);
+                setKoliInfo(row, `Isi/Koli: ${koliQty} pcs${sizeNote} | ${qtyVal / koliQty} koli`, sizeNote ? 'danger' : 'muted');
                 return;
             }
 
-            setKoliInfo(row, `Isi/Koli: ${koliQty} pcs`);
+            setKoliInfo(row, `Isi/Koli: ${koliQty} pcs${sizeNote}`, sizeNote ? 'danger' : 'muted');
         };
 
         const syncQtyFromKoli = (row) => {
@@ -1409,7 +1446,7 @@
                 updateKoliInfo(row);
                 return;
             }
-            const koliQty = getSelectedKoliQty(selectEl);
+            const koliQty = getRowKoliQty(row);
             if (koliQty <= 0) {
                 if ((row.dataset.qtyKoliSource || '') === 'koli') {
                     qtyEl.value = '';
@@ -1442,7 +1479,7 @@
                 return;
             }
 
-            const koliQty = getSelectedKoliQty(selectEl);
+            const koliQty = getRowKoliQty(row);
             if (koliQty <= 0) {
                 updateKoliInfo(row);
                 return;
@@ -1522,6 +1559,8 @@
             validateUniqueItems();
             const row = selectEl.closest('.flow-item-row');
             if (!row) return;
+            fillDefaultKoliSize(row);
+            validateUniqueItems();
             const source = resolveQtyKoliSource(row);
             row.dataset.qtyKoliSource = source;
             window.setTimeout(() => {
@@ -1640,7 +1679,9 @@
         const createItemRow = (data = {}) => {
             const row = document.createElement('div');
             row.className = 'row g-3 align-items-end mb-4 flow-item-row';
-            const itemColSize = enableInputUnitSelect ? 'col-md-4' : (enableKoli ? 'col-md-5' : 'col-md-6');
+            const itemColSize = enableKoliSizeInput
+                ? (enableInputUnitSelect ? 'col-md-3' : 'col-md-4')
+                : (enableInputUnitSelect ? 'col-md-4' : (enableKoli ? 'col-md-5' : 'col-md-6'));
             const noteColSize = enableInputUnitSelect ? 'col-md-3' : (enableKoli ? 'col-md-2' : 'col-md-3');
             const initialInputUnit = enableInputUnitSelect && isPcsInputAllowed() && data.input_unit === 'pcs' ? 'pcs' : 'koli';
             const koliDisplay = isKoliActive() && initialInputUnit === 'koli' ? '' : ' style="display:none;"';
@@ -1654,14 +1695,26 @@
                     <div class="invalid-feedback" data-error-for="input_unit"></div>
                 </div>
             ` : '';
-            const koliCol = enableKoli ? `
+            const koliCol = enableKoli ? (enableKoliSizeInput ? `
+                <div class="col-md-3" data-koli-col${koliDisplay}>
+                    <label class="fs-6 fw-bold form-label mb-2">Koli × Isi/Koli</label>
+                    <div class="input-group input-group-solid">
+                        <input type="number" min="1" step="1" class="form-control form-control-solid" data-name="koli" placeholder="Koli" />
+                        <span class="input-group-text">×</span>
+                        <input type="number" min="1" step="1" class="form-control form-control-solid" data-name="qty_per_koli" placeholder="Isi" title="Isi per koli. Bisa diubah bila isi dus berbeda dari standar." />
+                    </div>
+                    <div class="invalid-feedback d-block" data-error-for="koli"></div>
+                    <div class="invalid-feedback d-block" data-error-for="qty_per_koli"></div>
+                    <div class="form-text small text-muted" data-koli-info>Isi/Koli: -</div>
+                </div>
+            ` : `
                 <div class="col-md-2" data-koli-col${koliDisplay}>
                     <label class="fs-6 fw-bold form-label mb-2">Koli</label>
                     <input type="number" min="1" step="1" class="form-control form-control-solid" data-name="koli" />
                     <div class="invalid-feedback" data-error-for="koli"></div>
                     <div class="form-text small text-muted" data-koli-info>Isi/Koli: -</div>
                 </div>
-            ` : '';
+            `) : '';
             row.innerHTML = `
                 <div class="${itemColSize}">
                     <label class="required fs-6 fw-bold form-label mb-2">Item</label>
@@ -1696,6 +1749,15 @@
             if (qtyEl) qtyEl.value = data.qty ?? '';
             const koliEl = row.querySelector('input[data-name="koli"]');
             if (koliEl) koliEl.value = data.koli ?? '';
+            const sizeEl = row.querySelector('input[data-name="qty_per_koli"]');
+            if (sizeEl) {
+                if (data.qty_per_koli) {
+                    sizeEl.value = String(data.qty_per_koli);
+                    sizeEl.dataset.auto = '0';
+                } else {
+                    fillDefaultKoliSize(row, true);
+                }
+            }
             const noteEl = row.querySelector('input[data-name="note"]');
             if (noteEl) noteEl.value = data.note ?? '';
             row.dataset.qtyKoliSource = initialInputUnit === 'pcs'
@@ -1844,6 +1906,7 @@
                     item_id: item.item_id,
                     qty: item.qty,
                     koli: item.koli > 0 ? item.koli : '',
+                    qty_per_koli: item.qty_per_koli || '',
                     input_unit: item.input_unit || 'koli',
                     note: item.note || '',
                 });
@@ -1889,6 +1952,16 @@
 
         itemsContainer?.addEventListener('input', (e) => {
             if (!enableKoli) return;
+            if (e.target.matches('input[data-name="qty_per_koli"]')) {
+                const row = e.target.closest('.flow-item-row');
+                if (!row) return;
+                e.target.dataset.auto = '0';
+                const source = resolveQtyKoliSource(row) || 'koli';
+                row.dataset.qtyKoliSource = source;
+                syncQtyKoliRow(row, source);
+                validateUniqueItems();
+                return;
+            }
             if (e.target.matches('input[data-name="koli"]')) {
                 const row = e.target.closest('.flow-item-row');
                 if (row) row.dataset.qtyKoliSource = 'koli';
@@ -2111,7 +2184,7 @@
             if (isEdit) formData.append('_method', 'PUT');
 
             try {
-                const res = await fetch(url, {
+                let res = await fetch(url, {
                     method: 'POST',
                     headers: {
                         'X-CSRF-TOKEN': csrfToken,
@@ -2119,12 +2192,42 @@
                     },
                     body: formData,
                 });
-                const text = await res.text();
+                let text = await res.text();
                 let json;
                 try { json = JSON.parse(text); } catch (err) {
                     console.error('Invalid JSON', text);
                     if (typeof Swal !== 'undefined') Swal.fire('Error', 'Respons server tidak valid', 'error');
                     return;
+                }
+                // Isi/koli berbeda dari standar: minta konfirmasi lalu kirim ulang.
+                if (res.status === 409 && json?.action === 'confirm_koli_size') {
+                    const lines = (json.details || []).map((row) => `<li><b>${escapeHtml(row.sku)}</b>: ${Number(row.koli || 0).toLocaleString('id-ID')} koli isi ${Number(row.qty_per_koli || 0).toLocaleString('id-ID')} (standar ${Number(row.standard_qty_per_koli || 0).toLocaleString('id-ID')})</li>`).join('');
+                    const confirmed = typeof Swal === 'undefined'
+                        ? window.confirm(json.message)
+                        : (await Swal.fire({
+                            title: 'Isi/koli berbeda dari standar',
+                            html: `<div class="text-start">${escapeHtml(json.message)}<ul class="mt-3">${lines}</ul></div>`,
+                            icon: 'warning',
+                            showCancelButton: true,
+                            confirmButtonText: 'Ya, isinya benar',
+                            cancelButtonText: 'Periksa lagi',
+                        })).isConfirmed;
+                    if (!confirmed) return;
+                    formData.append('confirm_koli_size', '1');
+                    res = await fetch(url, {
+                        method: 'POST',
+                        headers: {
+                            'X-CSRF-TOKEN': csrfToken,
+                            'Accept': 'application/json',
+                        },
+                        body: formData,
+                    });
+                    text = await res.text();
+                    try { json = JSON.parse(text); } catch (err) {
+                        console.error('Invalid JSON', text);
+                        if (typeof Swal !== 'undefined') Swal.fire('Error', 'Respons server tidak valid', 'error');
+                        return;
+                    }
                 }
                 if (!res.ok) {
                     if (json?.errors) {

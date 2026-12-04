@@ -24,6 +24,9 @@ class InboundReceiptQrPdfService
     ) {
     }
 
+    /** @var array<int,int> */
+    private array $koliTotals = [];
+
     public function downloadFilename(InboundTransaction $transaction): string
     {
         $slug = preg_replace('/[^a-z0-9]+/i', '-', trim((string) $transaction->code)) ?? '';
@@ -40,6 +43,9 @@ class InboundReceiptQrPdfService
         if ($units->isEmpty()) {
             throw new \RuntimeException('Penerimaan barang tidak memiliki SKU yang bisa dibuat QR.');
         }
+
+        // Jumlah koli per baris, untuk label "Koli 11/12".
+        $this->koliTotals = $units->countBy('inbound_item_id')->all();
 
         $pages = [];
         foreach ($units->values() as $unit) {
@@ -153,7 +159,8 @@ class InboundReceiptQrPdfService
         $qtyY = $footerY;
         imagefilledrectangle($image, $qtyX, $qtyY, $qtyX + $qtyW, $qtyY + $qtyH, $panelColor);
         imagerectangle($image, $qtyX, $qtyY, $qtyX + $qtyW, $qtyY + $qtyH, $borderColor);
-        $this->drawCenteredText($image, 'PCS', $qtyX + (int) floor($qtyW / 2), $qtyY + 44, 20, $textMuted, true, $boldFont);
+        // Isi koli ini (bisa berbeda antar koli untuk SKU yang sama).
+        $this->drawCenteredText($image, 'ISI PCS', $qtyX + (int) floor($qtyW / 2), $qtyY + 44, 20, $textMuted, true, $boldFont);
         $this->drawCenteredText($image, $qty, $qtyX + (int) floor($qtyW / 2), $qtyY + 114, 56, $textDark, true, $boldFont);
 
         $koliW = 260;
@@ -163,7 +170,10 @@ class InboundReceiptQrPdfService
         imagefilledrectangle($image, $koliX, $koliY, $koliX + $koliW, $koliY + $koliH, $panelColor);
         imagerectangle($image, $koliX, $koliY, $koliX + $koliW, $koliY + $koliH, $borderColor);
         $this->drawCenteredText($image, 'KOLI', $koliX + (int) floor($koliW / 2), $koliY + 44, 20, $textMuted, true, $boldFont);
-        $this->drawCenteredText($image, (string) $unit->koli_no, $koliX + (int) floor($koliW / 2), $koliY + 114, 56, $textDark, true, $boldFont);
+        $koliTotal = (int) ($this->koliTotals[(int) $unit->inbound_item_id] ?? 0);
+        $koliLabel = $koliTotal > 0 ? $unit->koli_no.'/'.$koliTotal : (string) $unit->koli_no;
+        $koliFontSize = $boldFont !== null ? $this->fitFontSize($koliLabel, $boldFont, 56, $koliW - 30, 24) : 56;
+        $this->drawCenteredText($image, $koliLabel, $koliX + (int) floor($koliW / 2), $koliY + 114, $koliFontSize, $textDark, true, $boldFont);
 
         $midX       = (int) round(($qtyX + $qtyW + $koliX) / 2);
         $midY       = $footerY + (int) round($qtyH * 0.62);

@@ -10,11 +10,14 @@ class InboundScanExpectation
     /**
      * @return array{qty:int,koli:int,qty_per_koli:int}
      */
-    public static function resolve(Item $item, int $qty, ?int $koli = null): array
+    public static function resolve(Item $item, int $qty, ?int $koli = null, ?int $qtyPerKoliOverride = null): array
     {
         $qty = (int) $qty;
         $koli = $koli !== null && $koli > 0 ? (int) $koli : null;
-        $qtyPerKoli = (int) ($item->koli_qty ?? 0);
+        // Isi/koli bisa diketik bebas per baris (multi isi/koli); kosong = isi standar master.
+        $qtyPerKoli = $qtyPerKoliOverride !== null && $qtyPerKoliOverride > 0
+            ? (int) $qtyPerKoliOverride
+            : (int) ($item->koli_qty ?? 0);
         $sku = trim((string) ($item->sku ?? 'item'));
 
         if ($qty <= 0) {
@@ -25,7 +28,7 @@ class InboundScanExpectation
 
         if ($qtyPerKoli <= 0) {
             throw ValidationException::withMessages([
-                'items' => "SKU {$sku} belum punya isi per koli. Lengkapi koli_qty di master item terlebih dahulu.",
+                'items' => "SKU {$sku} belum punya isi per koli. Isi kolom isi/koli atau lengkapi koli_qty di master item.",
             ]);
         }
 

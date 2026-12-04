@@ -15,6 +15,7 @@ use App\Models\StockTransferKoliScan;
 use App\Models\Warehouse;
 use App\Support\BundleService;
 use App\Support\InboundScanStatus;
+use App\Support\KoliBreakdown;
 use App\Support\StockService;
 use App\Support\WarehouseService;
 use Illuminate\Http\Request;
@@ -74,7 +75,7 @@ class StockTransferController extends Controller
                     return '';
                 }
                 $qty = (int) ($it->qty ?? 0);
-                $koliLabel = $this->formatKoliBreakdown($qty, (int) ($it->item?->koli_qty ?? 0));
+                $koliLabel = KoliBreakdown::documentLabel($it->koliBreakdown(), $qty);
                 return $koliLabel !== ''
                     ? sprintf('%s (%d pcs | %s)', $sku, $qty, $koliLabel)
                     : sprintf('%s (%d pcs)', $sku, $qty);
@@ -135,17 +136,21 @@ class StockTransferController extends Controller
             'legacy_reason' => $transfer->legacy_reason,
             'transacted_at' => $transfer->transacted_at?->format('Y-m-d\TH:i'),
             'items' => $transfer->items->map(function ($row) {
+                $breakdown = $row->koliBreakdown();
+                // Label qty OK/reject/kurang per koli hanya bila isi/koli seragam.
+                $singleSize = KoliBreakdown::uniformSize($breakdown);
                 return [
                     'item_id' => $row->item_id,
                     'qty' => (int) $row->qty,
                     'qty_ok' => (int) $row->qty_ok,
                     'qty_reject' => (int) $row->qty_reject,
                     'qty_short' => (int) ($row->qty_short ?? 0),
-                    'koli_label' => $this->formatKoliBreakdown((int) $row->qty, (int) ($row->item?->koli_qty ?? 0)),
-                    'qty_ok_koli_label' => $this->formatKoliBreakdown((int) $row->qty_ok, (int) ($row->item?->koli_qty ?? 0)),
-                    'qty_reject_koli_label' => $this->formatKoliBreakdown((int) $row->qty_reject, (int) ($row->item?->koli_qty ?? 0)),
-                    'qty_short_koli_label' => $this->formatKoliBreakdown((int) ($row->qty_short ?? 0), (int) ($row->item?->koli_qty ?? 0)),
-                    'qty_per_koli' => (int) ($row->item?->koli_qty ?? 0),
+                    'koli_label' => KoliBreakdown::documentLabel($breakdown, (int) $row->qty),
+                    'qty_ok_koli_label' => $singleSize > 0 ? $this->formatKoliBreakdown((int) $row->qty_ok, $singleSize) : '',
+                    'qty_reject_koli_label' => $singleSize > 0 ? $this->formatKoliBreakdown((int) $row->qty_reject, $singleSize) : '',
+                    'qty_short_koli_label' => $singleSize > 0 ? $this->formatKoliBreakdown((int) ($row->qty_short ?? 0), $singleSize) : '',
+                    'qty_per_koli' => $singleSize > 0 ? $singleSize : (int) ($row->item?->koli_qty ?? 0),
+                    'koli_breakdown' => $breakdown ?? [],
                     'note' => $row->note ?? '',
                     'qc_note' => $row->qc_note ?? '',
                     'label' => trim(($row->item?->sku ?? '').' - '.($row->item?->name ?? '')),
@@ -208,9 +213,20 @@ class StockTransferController extends Controller
                 return response()->json(['message' => 'QR dus inbound ini tidak tercatat diterima pada proses scan inbound.'], 422);
             }
 
+            if ((int) ($unit->transaction?->warehouse_id ?? 0) !== (int) $transfer->from_warehouse_id) {
+                DB::rollBack();
+                return response()->json(['message' => 'QR dus ini bukan dari penerimaan gudang asal transfer.'], 422);
+            }
+
             if (($unit->status ?? InboundKoliUnit::STATUS_AVAILABLE) !== InboundKoliUnit::STATUS_AVAILABLE) {
                 DB::rollBack();
-                return response()->json(['message' => 'QR dus inbound sudah dipakai pada transfer lain.'], 422);
+                return response()->json(['message' => match ((string) $unit->status) {
+                    InboundKoliUnit::STATUS_SHIPPED, InboundKoliUnit::STATUS_OPENED => 'QR dus inbound ini sudah keluar lewat order manual.',
+                    InboundKoliUnit::STATUS_MISSING => 'QR koli ini ditandai sudah tidak ada di gudang. Bila dusnya ditemukan, kembalikan statusnya di laporan Rincian Koli Gudang Besar.',
+                    default => (int) ($unit->reserved_outbound_id ?? 0) > 0
+                        ? 'QR dus inbound ini sedang dipakai pada order manual.'
+                        : 'QR dus inbound sudah dipakai pada transfer lain.',
+                }], 422);
             }
 
             $transferItem = StockTransferItem::where('stock_transfer_id', $transfer->id)
@@ -226,18 +242,8 @@ class StockTransferController extends Controller
             $scannedQty = (int) StockTransferKoliScan::where('stock_transfer_item_id', $transferItem->id)
                 ->lockForUpdate()
                 ->sum('qty');
+            // Isi dus bisa berbeda dari rencana; total scan boleh berbeda dari qty transfer dan disesuaikan saat QC (dengan konfirmasi).
             $nextQty = $scannedQty + (int) $unit->qty;
-            if ($nextQty > (int) $transferItem->qty) {
-                DB::rollBack();
-                return response()->json([
-                    'message' => 'Jumlah dus yang discan melebihi qty transfer untuk SKU ini.',
-                    'details' => [
-                        'qty_transfer' => (int) $transferItem->qty,
-                        'qty_scanned' => $scannedQty,
-                        'qty_next' => $nextQty,
-                    ],
-                ], 422);
-            }
 
             $scan = StockTransferKoliScan::create([
                 'stock_transfer_id' => $transfer->id,
@@ -268,8 +274,12 @@ class StockTransferController extends Controller
             ], 500);
         }
 
+        $qtyTransfer = (int) ($transferItem->qty ?? 0);
+
         return response()->json([
-            'message' => 'QR dus inbound berhasil discan.',
+            'message' => $nextQty === $qtyTransfer
+                ? 'QR dus inbound berhasil discan.'
+                : "QR dus inbound berhasil discan. Total scan SKU ini {$nextQty} pcs, qty transfer {$qtyTransfer} pcs; qty transfer akan disesuaikan saat QC.",
             'scan' => $this->serializeKoliScan($scan->fresh(['koliUnit.transaction', 'koliUnit.item'])),
         ]);
     }
@@ -333,6 +343,7 @@ class StockTransferController extends Controller
                     'stock_transfer_id' => $transfer->id,
                     'item_id' => $row['item_id'],
                     'qty' => $row['qty'],
+                    'koli_breakdown' => $row['koli_breakdown'] ?? null,
                     'note' => $row['note'] ?? null,
                 ]);
 
@@ -392,6 +403,7 @@ class StockTransferController extends Controller
             'scans.*.qc_note' => ['nullable', 'string'],
             'traceability_mode' => ['nullable', 'string', 'in:qr,legacy'],
             'legacy_reason' => ['nullable', 'string', 'max:500'],
+            'confirm_qty_adjust' => ['nullable', 'boolean'],
         ]);
 
         DB::beginTransaction();
@@ -420,6 +432,56 @@ class StockTransferController extends Controller
 
             if ($requiresKoliScan && $traceabilityMode !== 'legacy') {
                 $validated['items'] = $this->validateKoliScanQcPayload($transfer, $validated['scans'] ?? []);
+
+                // Qty transfer mengikuti total isi dus yang benar-benar discan (isi dus bisa berbeda dari rencana).
+                $transfer->loadMissing('items.item');
+                $adjustments = $this->koliScanAdjustments($transfer);
+                $mismatches = array_values(array_filter($adjustments, fn ($adj) => $adj['qty_scanned'] !== $adj['qty_transfer']));
+                if ($mismatches !== [] && !$request->boolean('confirm_qty_adjust')) {
+                    DB::rollBack();
+
+                    return response()->json([
+                        'message' => 'Total isi dus yang discan berbeda dengan qty transfer. Qty transfer akan disesuaikan dengan hasil scan dan selisihnya dikoreksi di stok gudang asal.',
+                        'action' => 'confirm_qty_adjust',
+                        'details' => array_map(fn ($adj) => [
+                            'sku' => $adj['sku'],
+                            'qty_transfer' => $adj['qty_transfer'],
+                            'qty_scanned' => $adj['qty_scanned'],
+                        ], $mismatches),
+                    ], 409);
+                }
+
+                $transferItems = $transfer->items->keyBy('item_id');
+                foreach ($adjustments as $adj) {
+                    $transferItem = $transferItems->get($adj['item_id']);
+                    $diff = $adj['qty_scanned'] - $adj['qty_transfer'];
+                    if ($diff !== 0) {
+                        StockService::mutate([
+                            'item_id' => $adj['item_id'],
+                            'warehouse_id' => $transfer->from_warehouse_id,
+                            'direction' => $diff > 0 ? 'out' : 'in',
+                            'qty' => abs($diff),
+                            'source_type' => 'transfer',
+                            'source_subtype' => 'send_adjust',
+                            'source_id' => $transfer->id,
+                            'source_code' => $transfer->code,
+                            'note' => sprintf(
+                                'Penyesuaian qty transfer %s: rencana %d pcs, hasil scan QR dus %d pcs.',
+                                $transfer->code,
+                                $adj['qty_transfer'],
+                                $adj['qty_scanned']
+                            ),
+                            'occurred_at' => now(),
+                            'created_by' => auth()->id(),
+                        ]);
+                    }
+
+                    $transferItem->update([
+                        'qty' => $adj['qty_scanned'],
+                        'koli_breakdown' => $adj['koli_breakdown'] ?: null,
+                    ]);
+                }
+                $transfer->load('items');
             }
             if ($requiresKoliScan && $traceabilityMode === 'legacy') {
                 InboundKoliUnit::where('reserved_transfer_id', $transfer->id)
@@ -640,6 +702,7 @@ class StockTransferController extends Controller
             'items.*.item_id' => ['required', 'integer', 'exists:items,id'],
             'items.*.qty' => ['required', 'integer', 'min:1'],
             'items.*.koli' => ['nullable', 'integer', 'min:1'],
+            'items.*.qty_per_koli' => ['nullable', 'integer', 'min:1', 'max:4294967295'],
             'items.*.note' => ['nullable', 'string'],
             'note' => ['nullable', 'string'],
             'transacted_at' => ['required', 'date'],
@@ -669,9 +732,13 @@ class StockTransferController extends Controller
                 $itemId = (int) $row['item_id'];
                 $qty = (int) $row['qty'];
                 $koli = isset($row['koli']) && $row['koli'] !== '' ? (int) $row['koli'] : null;
+                $qtyPerKoli = null;
                 if ($requiresKoli) {
                     $item = $itemDefinitions->get($itemId);
-                    $qtyPerKoli = (int) ($item?->koli_qty ?? 0);
+                    // Isi/koli bisa berbeda dari standar (dus lama / supplier berbeda); kosong = isi standar.
+                    $qtyPerKoli = isset($row['qty_per_koli']) && (int) $row['qty_per_koli'] > 0
+                        ? (int) $row['qty_per_koli']
+                        : (int) ($item?->koli_qty ?? 0);
                     if ($koli === null || $koli < 1) {
                         throw ValidationException::withMessages([
                             "items.{$idx}.koli" => 'Koli wajib diisi untuk transfer Gudang Besar ke Gudang Display.',
@@ -690,9 +757,11 @@ class StockTransferController extends Controller
                 }
 
                 return [
+                    'index' => $idx,
                     'item_id' => $itemId,
                     'qty' => $qty,
                     'koli' => $koli,
+                    'qty_per_koli' => $requiresKoli ? $qtyPerKoli : null,
                     'note' => $row['note'] ?? null,
                 ];
             })->values();
@@ -703,10 +772,19 @@ class StockTransferController extends Controller
             ]);
         }
 
-        $duplicates = $items->groupBy('item_id')->filter(fn ($rows) => $rows->count() > 1);
+        // SKU yang sama boleh beberapa baris hanya untuk transfer berkoli dengan isi/koli berbeda.
+        $duplicates = $items->groupBy('item_id')->filter(function ($rows) use ($requiresKoli) {
+            if ($rows->count() < 2) {
+                return false;
+            }
+
+            return !$requiresKoli || $rows->pluck('qty_per_koli')->unique()->count() !== $rows->count();
+        });
         if ($duplicates->isNotEmpty()) {
             throw ValidationException::withMessages([
-                'items' => 'Item tidak boleh duplikat pada transfer',
+                'items' => $requiresKoli
+                    ? 'Item dengan isi/koli yang sama tidak boleh dua baris pada transfer'
+                    : 'Item tidak boleh duplikat pada transfer',
             ]);
         }
 
@@ -715,12 +793,16 @@ class StockTransferController extends Controller
             'Bundle tidak bisa digunakan pada transfer gudang karena tidak memiliki stok fisik.'
         );
 
-        $normalized = $items->groupBy('item_id')->map(function ($rows, $itemId) {
+        $normalized = $items->groupBy('item_id')->map(function ($rows, $itemId) use ($requiresKoli) {
             $qty = $rows->sum('qty');
             $note = $rows->pluck('note')->first(fn ($n) => $n !== null && $n !== '') ?? null;
+            $breakdown = $requiresKoli
+                ? KoliBreakdown::normalize($rows->map(fn ($row) => ['qty_per_koli' => $row['qty_per_koli'], 'koli' => $row['koli']]))
+                : null;
             return [
                 'item_id' => (int) $itemId,
                 'qty' => $qty,
+                'koli_breakdown' => $breakdown ?: null,
                 'note' => $note,
             ];
         })->values()->all();
@@ -789,16 +871,7 @@ class StockTransferController extends Controller
             ];
         }
 
-        $scanQtyByItem = $scans->groupBy('item_id')->map(fn ($rows) => (int) $rows->sum('qty'));
-        foreach ($transfer->items as $item) {
-            if ((int) ($scanQtyByItem[$item->item_id] ?? 0) !== (int) $item->qty) {
-                throw ValidationException::withMessages([
-                    'scans' => 'Qty dus yang discan harus sama dengan qty transfer untuk setiap SKU.',
-                ]);
-            }
-        }
-
-        return collect($updates)
+        $items = collect($updates)
             ->groupBy('item_id')
             ->map(function ($rows, $itemId) {
                 $firstNote = $rows->pluck('qc_note')->first(fn ($note) => trim((string) $note) !== '') ?? null;
@@ -812,8 +885,52 @@ class StockTransferController extends Controller
                     'scan_updates' => $rows->values()->all(),
                 ];
             })
-            ->values()
-            ->all();
+            ->values();
+
+        // SKU di transfer yang tidak punya scan sama sekali tetap ikut, dengan qty 0 (dikembalikan ke gudang asal).
+        foreach ($transfer->items as $item) {
+            if (!$items->contains(fn ($row) => (int) $row['item_id'] === (int) $item->item_id)) {
+                $items->push([
+                    'item_id' => (int) $item->item_id,
+                    'qty_ok' => 0,
+                    'qty_reject' => 0,
+                    'qty_short' => 0,
+                    'qc_note' => null,
+                    'scan_updates' => [],
+                ]);
+            }
+        }
+
+        return $items->all();
+    }
+
+    /**
+     * Selisih qty transfer vs total isi dus yang discan per SKU (mode QR).
+     *
+     * @return array<int, array{item_id:int,sku:string,qty_transfer:int,qty_scanned:int,koli_breakdown:array}>
+     */
+    private function koliScanAdjustments(StockTransfer $transfer): array
+    {
+        $scans = StockTransferKoliScan::where('stock_transfer_id', $transfer->id)->get()->groupBy('item_id');
+        $result = [];
+        foreach ($transfer->items as $item) {
+            $rows = $scans->get($item->item_id, collect());
+            $scanned = (int) $rows->sum('qty');
+            $breakdown = KoliBreakdown::normalize(
+                $rows->groupBy(fn ($scan) => (int) $scan->qty)
+                    ->map(fn ($group, $qty) => ['qty_per_koli' => (int) $qty, 'koli' => $group->count()])
+                    ->values()
+            );
+            $result[] = [
+                'item_id' => (int) $item->item_id,
+                'sku' => (string) ($item->item?->sku ?? ''),
+                'qty_transfer' => (int) $item->qty,
+                'qty_scanned' => $scanned,
+                'koli_breakdown' => $breakdown,
+            ];
+        }
+
+        return $result;
     }
 
     private function assertQcSchemaReady(): void

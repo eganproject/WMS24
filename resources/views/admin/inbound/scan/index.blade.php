@@ -1048,6 +1048,7 @@
                         <div style="color:#64748b; font-size:12px;">${unitLabel} ${row.scanned_koli ?? 0}/${row.expected_koli ?? 0}</div>
                         <div style="color:#64748b; font-size:12px;">Qty ${row.scanned_qty ?? 0}/${row.expected_qty ?? 0}</div>
                         ${diffLine}
+                        ${row.missing_label ? `<div style="color:#b91c1c; font-size:12px;">Belum discan: ${escapeHtml(row.missing_label)}</div>` : ''}
                     </li>
                 `;
             }).join('');
@@ -1359,7 +1360,7 @@
                         <div class="scan-item-sku">${escapeHtml(item.sku || '-')}</div>
                         <div class="scan-item-name">${escapeHtml(item.item_name || '-')}</div>
                     </td>
-                    <td data-label="${isReturn ? 'Isi / Unit' : 'Qty / Koli'}">${isReturn ? (item.input_unit === 'pcs' ? '1 PCS / scan' : `${item.qty_per_koli || 0} PCS / koli`) : `${item.qty_per_koli || 0} qty / koli`}</td>
+                    <td data-label="${isReturn ? 'Isi / Unit' : 'Qty / Koli'}">${isReturn ? (item.input_unit === 'pcs' ? '1 PCS / scan' : `${item.qty_per_koli || 0} PCS / koli`) : (item.koli_breakdown_label ? `Isi campur: ${escapeHtml(item.koli_breakdown_label)}` : `${item.qty_per_koli || 0} qty / koli`)}</td>
                     <td data-label="Target">${unitLabel} ${itemExpectedKoli} | Qty ${itemExpectedQty}</td>
                     <td data-label="Hasil Scan">${unitLabel} ${itemScannedKoli} | Qty ${itemScannedQty}</td>
                     <td data-label="Status"><span class="scan-progress-pill ${pillClass}">${statusText}</span></td>

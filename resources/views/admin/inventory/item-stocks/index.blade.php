@@ -530,7 +530,28 @@
             .replace(/"/g, '&quot;')
             .replace(/'/g, '&#039;');
 
+        // Rincian koli dari QR koli penerimaan Gudang Besar (isi bisa berbeda per dus).
+        const renderGbKoliBreakdown = (row, align = 'end') => {
+            const groups = Array.isArray(row.gb_koli_breakdown) ? row.gb_koli_breakdown : [];
+            const untracked = Number(row.gb_koli_untracked || 0);
+            const badges = groups.map((g) => `<span class="badge badge-light-info">${formatStockNumber(g.koli)} koli × ${formatStockNumber(g.qty_per_koli)}</span>`);
+            if (groups.length && untracked > 0) {
+                badges.push(`<span class="badge badge-light-warning">${formatStockNumber(untracked)} pcs stok ecer</span>`);
+            }
+            if (row.gb_koli_mismatch) {
+                badges.push(`<span class="badge badge-light-danger" title="Total isi QR koli tersedia lebih besar dari stok pcs Gudang Besar">Koli tidak cocok: QR ${formatStockNumber(row.gb_koli_qty)} pcs</span>`);
+            }
+            if (!badges.length) return '';
+            return `<div class="d-flex justify-content-${align} gap-1 flex-wrap mt-1">${badges.join('')}</div>`;
+        };
+
         const renderMainWarehouseKoli = (row, align = 'end') => {
+            const gbBreakdown = renderGbKoliBreakdown(row, align);
+            // Ada QR koli tercatat: tampilkan rincian per isi. Belum ada: perkiraan dari isi standar (seperti sebelumnya).
+            const hasTracked = Array.isArray(row.gb_koli_breakdown) && row.gb_koli_breakdown.length > 0;
+            if (hasTracked || row.gb_koli_mismatch) {
+                return gbBreakdown;
+            }
             const koliQty = Number(row.koli_qty || 0);
             if (!Number.isFinite(koliQty) || koliQty <= 0) {
                 return '<div class="text-muted fs-8 mt-1">Isi/koli belum diset</div>';

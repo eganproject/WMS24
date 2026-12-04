@@ -334,6 +334,16 @@
                             <div class="form-text">Berat, dimensi, dan volume opsional. Jika panjang, lebar, dan tinggi diisi lengkap, volume dihitung otomatis (contoh 50 × 30 × 30 = 45000 cm³). Jika dimensi kosong, volume boleh diisi manual.</div>
                         </div>
                     </div>
+                    <div class="fv-row mb-7" id="koli_sizes_section">
+                        <input type="hidden" name="koli_sizes_present" value="1" />
+                        <div class="d-flex justify-content-between align-items-center mb-2">
+                            <label class="fs-6 fw-bold form-label mb-0">Isi/Koli Lain</label>
+                            <button type="button" class="btn btn-light-primary btn-sm" id="btn_add_koli_size">Tambah Isi/Koli</button>
+                        </div>
+                        <div class="form-text mt-0 mb-3">Isi dus selain isi standar di atas, beserta berat &amp; dimensinya (opsional). Isi baru yang diterima saat inbound otomatis tercatat di sini.</div>
+                        <div id="koli_sizes_container"></div>
+                        <div class="invalid-feedback d-block" id="error_koli_sizes"></div>
+                    </div>
                     <div class="fv-row">
                         <label class="fs-6 fw-bold form-label mb-2">Jumlah Stok Pengaman</label>
                         <input type="number" min="0" class="form-control form-control-solid" name="safety_stock" id="item_safety_stock" value="0" />
@@ -426,6 +436,41 @@
             }
         };
         formDimensions.forEach((field) => field?.addEventListener('input', syncVolumeFromDimensions));
+        // Isi/koli lain (selain isi standar) beserta berat & dimensi per koli.
+        const koliSizesContainer = document.getElementById('koli_sizes_container');
+        const renumberKoliSizes = () => {
+            koliSizesContainer?.querySelectorAll('.koli-size-row').forEach((row, idx) => {
+                row.querySelectorAll('[data-name]').forEach((el) => {
+                    el.name = `koli_sizes[${idx}][${el.getAttribute('data-name')}]`;
+                });
+            });
+        };
+        const createKoliSizeRow = (size = {}) => {
+            if (!koliSizesContainer) return;
+            const row = document.createElement('div');
+            row.className = 'row g-2 align-items-center mb-3 koli-size-row';
+            const fmt = (v) => (v === null || v === undefined || v === '') ? '' : String(Number(v));
+            row.innerHTML = `
+                <div class="col-6 col-md-2"><input type="number" min="1" step="1" class="form-control form-control-solid" data-name="qty_per_koli" placeholder="Isi (pcs)" value="${fmt(size.qty_per_koli)}" /></div>
+                <div class="col-6 col-md-2"><input type="number" min="0" step="0.001" class="form-control form-control-solid" data-name="weight_per_koli" placeholder="Berat (kg)" value="${fmt(size.weight_per_koli)}" /></div>
+                <div class="col-4 col-md-2"><input type="number" min="0" step="0.01" class="form-control form-control-solid" data-name="length_per_koli" placeholder="P (cm)" value="${fmt(size.length_per_koli)}" /></div>
+                <div class="col-4 col-md-2"><input type="number" min="0" step="0.01" class="form-control form-control-solid" data-name="width_per_koli" placeholder="L (cm)" value="${fmt(size.width_per_koli)}" /></div>
+                <div class="col-4 col-md-2"><input type="number" min="0" step="0.01" class="form-control form-control-solid" data-name="height_per_koli" placeholder="T (cm)" value="${fmt(size.height_per_koli)}" /></div>
+                <div class="col-12 col-md-2 text-end"><button type="button" class="btn btn-light btn-sm btn-remove-koli-size">Hapus</button></div>
+            `;
+            koliSizesContainer.appendChild(row);
+            renumberKoliSizes();
+        };
+        const clearKoliSizes = () => {
+            if (koliSizesContainer) koliSizesContainer.innerHTML = '';
+        };
+        document.getElementById('btn_add_koli_size')?.addEventListener('click', () => createKoliSizeRow());
+        koliSizesContainer?.addEventListener('click', (e) => {
+            const btn = e.target.closest('.btn-remove-koli-size');
+            if (!btn) return;
+            btn.closest('.koli-size-row')?.remove();
+            renumberKoliSizes();
+        });
         const externalBarcodesCard = document.getElementById('external_barcodes_card');
         const externalBarcodesContainer = document.getElementById('external_barcodes_container');
         const externalBarcodesEmpty = document.getElementById('external_barcodes_empty');
@@ -604,6 +649,9 @@
             const isBundle = (formType?.value || 'single') === 'bundle';
             if (bundleCard) bundleCard.style.display = isBundle ? '' : 'none';
             if (externalBarcodesCard) externalBarcodesCard.style.display = isBundle ? 'none' : '';
+            const koliSizesSection = document.getElementById('koli_sizes_section');
+            if (koliSizesSection) koliSizesSection.style.display = isBundle ? 'none' : '';
+            if (isBundle) clearKoliSizes();
 
             [formArea, formRack, formColumn, formRow, formAddress, formMainArea, formMainRack, formMainColumn, formMainRow, ...secondarySlotGroups.flatMap((g) => [g.area, g.rack, g.column, g.row]), formKoliQty, ...measurementFields, formSafetyStock].forEach((field) => {
                 if (!field) return;
@@ -702,6 +750,8 @@
             syncVolumeFromDimensions();
             if (formWeightPerPcs) formWeightPerPcs.value = formatDecimal(item?.weight_per_pcs);
             if (formSafetyStock) formSafetyStock.value = item?.safety_stock ?? 0;
+            clearKoliSizes();
+            (item?.koli_sizes || []).forEach((size) => createKoliSizeRow(size));
             setCategoryValue(item?.category_id ?? '0');
             clearExternalBarcodes();
             (item?.external_barcodes || []).forEach((barcode) => createExternalBarcodeRow(barcode));

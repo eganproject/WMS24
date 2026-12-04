@@ -211,7 +211,7 @@
 
                 <form id="scan_form" class="mb-5">
                     <div class="manual-qc-scan-box">
-                        <input type="text" class="form-control form-control-solid manual-qc-sku" id="sku_input" autocomplete="off" placeholder="SKU">
+                        <input type="text" class="form-control form-control-solid manual-qc-sku" id="sku_input" autocomplete="off" placeholder="SKU / QR koli">
                         <input type="number" class="form-control form-control-solid manual-qc-qty" id="qty_input" min="1" value="1">
                         <button type="submit" class="btn btn-primary">Scan</button>
                     </div>
@@ -231,6 +231,12 @@
                         </thead>
                         <tbody id="item_rows"></tbody>
                     </table>
+                </div>
+
+                <div id="koli_scan_panel" class="mb-5" style="display:none;">
+                    <div class="fw-bolder mb-2">QR koli Gudang Besar</div>
+                    <div class="text-muted fs-7 mb-2">Dus utuh wajib scan QR koli. Barang tanpa QR atau sisa dus dibuka: scan barcode SKU + qty.</div>
+                    <div id="koli_scan_rows" class="fs-7"></div>
                 </div>
 
                 <div class="manual-qc-actions">
@@ -306,7 +312,10 @@ document.addEventListener('DOMContentLoaded', () => {
             const detail = Array.isArray(data.details) && data.details.length
                 ? ' ' + data.details.map((row) => `${row.sku}: ${row.scanned}/${row.required}`).join(', ')
                 : '';
-            throw new Error(message + detail);
+            const error = new Error(message + detail);
+            error.status = response.status;
+            error.data = data;
+            throw error;
         }
         return data;
     };
@@ -443,6 +452,19 @@ document.addEventListener('DOMContentLoaded', () => {
             `;
         }).join('');
 
+        const koliPanel = document.getElementById('koli_scan_panel');
+        const koliRows = document.getElementById('koli_scan_rows');
+        if (koliPanel && koliRows) {
+            koliPanel.style.display = transaction.uses_koli_qr ? '' : 'none';
+            const scans = transaction.koli_scans || [];
+            koliRows.innerHTML = scans.length
+                ? scans.map((scan) => `<div>${escapeHtml(scan.code)} | ${escapeHtml(scan.sku)} | ${scan.is_opened
+                    ? `<span class="text-warning fw-bold">dus dibuka, ambil ${scan.qty} dari ${scan.unit_qty} pcs</span>`
+                    : `${scan.qty} pcs (dus utuh)`}</div>`).join('')
+                : '<div class="text-muted">Belum ada QR koli yang discan.</div>';
+        }
+        skuInput.placeholder = transaction.uses_koli_qr ? 'SKU / QR koli' : 'SKU';
+
         const completed = ['pending', 'approved'].includes(transaction.status);
         skuInput.disabled = completed;
         qtyInput.disabled = completed;
@@ -462,11 +484,29 @@ document.addEventListener('DOMContentLoaded', () => {
             setStatus('SKU tidak boleh kosong.', 'error');
             return;
         }
+        const sendScan = (extra = {}) => requestJson(routes.scanSku, {
+            method: 'POST',
+            body: JSON.stringify({ session_id: currentTransaction.session.id, code, qty, ...extra }),
+        });
         try {
-            const data = await requestJson(routes.scanSku, {
-                method: 'POST',
-                body: JSON.stringify({ session_id: currentTransaction.session.id, code, qty }),
-            });
+            let data;
+            try {
+                data = await sendScan();
+            } catch (error) {
+                // Konfirmasi buka dus (QR koli) atau scan SKU tanpa QR untuk order Gudang Besar.
+                const action = error.data?.action;
+                if (error.status !== 409 || !['confirm_open_box', 'confirm_without_qr'].includes(action)) throw error;
+                window.AppScanSound?.error?.();
+                const confirmed = await AppSwal.confirm(error.data.message, {
+                    confirmButtonText: action === 'confirm_open_box' ? 'Ya, buka dus' : 'Lanjut scan SKU',
+                });
+                if (!confirmed) {
+                    setStatus('Scan dibatalkan.', 'error');
+                    skuInput.select();
+                    return;
+                }
+                data = await sendScan(action === 'confirm_open_box' ? { open_box: true } : { confirm_without_qr: true });
+            }
             currentTransaction = data.transaction;
             renderTransaction(currentTransaction);
             skuInput.value = '';

@@ -135,6 +135,31 @@
                                     <td class="fw-bold">{{ $formatMeasure($item->volumePerKoliCm3(), 0, 'cm³') }}</td>
                                 </tr>
                                 <tr>
+                                    <td class="text-muted">Isi/Koli Lain</td>
+                                    <td class="fw-bold">
+                                        @forelse($item->koliSizes as $size)
+                                            <div>
+                                                {{ number_format((int) $size->qty_per_koli, 0, ',', '.') }} pcs/koli
+                                                <span class="text-muted fw-normal fs-7">
+                                                    | berat {{ $formatMeasure($size->weight_per_koli, 3, 'kg') }}
+                                                    | {{ $size->length_per_koli !== null ? (float) $size->length_per_koli.' × '.(float) $size->width_per_koli.' × '.(float) $size->height_per_koli.' cm' : 'dimensi -' }}
+                                                </span>
+                                            </div>
+                                        @empty
+                                            -
+                                        @endforelse
+                                    </td>
+                                </tr>
+                                <tr>
+                                    <td class="text-muted">Rincian Koli Gudang Besar</td>
+                                    <td class="fw-bold">
+                                        {{ $gbKoli['label'] ?? '-' }}
+                                        @if(!empty($gbKoli['mismatch']))
+                                            <span class="badge badge-light-danger ms-2">Tidak cocok: QR koli tersedia {{ number_format((int) $gbKoli['koli_qty'], 0, ',', '.') }} pcs &gt; stok {{ number_format((int) $gbKoli['stock'], 0, ',', '.') }} pcs</span>
+                                        @endif
+                                    </td>
+                                </tr>
+                                <tr>
                                     <td class="text-muted">Berat per Pcs</td>
                                     <td class="fw-bold">{{ $formatMeasure($item->weight_per_pcs, 3, 'kg') }}</td>
                                 </tr>

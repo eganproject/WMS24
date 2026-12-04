@@ -13,6 +13,7 @@ use App\Imports\InboundReturnsImport;
 use App\Models\InboundItem;
 use App\Models\InboundTransaction;
 use App\Models\Item;
+use App\Models\ItemKoliSize;
 use App\Models\Supplier;
 use App\Models\Warehouse;
 use App\Support\BundleService;
@@ -20,9 +21,11 @@ use App\Support\InboundKoliUnitService;
 use App\Support\InboundReceiptQrPdfService;
 use App\Support\InboundScanExpectation;
 use App\Support\InboundScanStatus;
+use App\Support\KoliBreakdown;
 use App\Support\Permission;
 use App\Support\SimpleBarcodeService;
 use App\Support\WarehouseService;
+use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -167,6 +170,11 @@ class InboundController extends Controller
         $transaction = $this->qrTransaction('receipt', $id);
         $service = app(InboundReceiptQrPdfService::class);
         $pdf = $service->pdfForTransaction($transaction);
+
+        // Tandai QR sudah dicetak; scan penerimaan baru bisa dimulai setelah ini.
+        if (! $transaction->qr_printed_at) {
+            $transaction->forceFill(['qr_printed_at' => now()])->save();
+        }
 
         return response(
             $pdf,
@@ -415,6 +423,8 @@ class InboundController extends Controller
             'typeDefault' => $type,
             'routeMap' => $routeMap,
             'enableKoli' => true,
+            'enableKoliSizeInput' => true,
+            'allowMultiKoliSize' => $type === 'receipt',
             'koliFlowTypes' => [$type],
             'koliRequiresDefaultWarehouse' => false,
             'enableWarehouseSelect' => $type === 'return',
@@ -628,6 +638,9 @@ class InboundController extends Controller
                     'name' => $item->item?->name ?? '-',
                     'qty' => (int) ($item->qty ?? 0),
                     'koli' => (int) ($item->koli ?? 0),
+                    'koli_breakdown_label' => KoliBreakdown::isMixed($item->koliBreakdown())
+                        ? KoliBreakdown::label($item->koliBreakdown())
+                        : '',
                     'input_unit' => $item->input_unit ?: 'koli',
                     'note' => $item->note ?? '',
                 ];
@@ -690,14 +703,28 @@ class InboundController extends Controller
             'status' => $transaction->status ?? InboundScanStatus::PENDING_SCAN,
             'warehouse_id' => $transaction->warehouse_id,
             'transacted_at' => $transaction->transacted_at?->format('Y-m-d\TH:i'),
-            'items' => $transaction->items->map(function (InboundItem $item) {
-                return [
+            // Baris dengan beberapa isi/koli dipecah lagi per isi supaya form edit menampilkan rinciannya.
+            'items' => $transaction->items->flatMap(function (InboundItem $item) {
+                $breakdown = ($item->input_unit ?: 'koli') === 'koli' ? $item->koliBreakdown() : null;
+                if (! $breakdown) {
+                    return [[
+                        'item_id' => $item->item_id,
+                        'qty' => $item->qty,
+                        'koli' => $item->koli,
+                        'qty_per_koli' => null,
+                        'input_unit' => $item->input_unit ?: 'koli',
+                        'note' => $item->note ?? '',
+                    ]];
+                }
+
+                return collect($breakdown)->map(fn (array $group, int $index) => [
                     'item_id' => $item->item_id,
-                    'qty' => $item->qty,
-                    'koli' => $item->koli,
-                    'input_unit' => $item->input_unit ?: 'koli',
-                    'note' => $item->note ?? '',
-                ];
+                    'qty' => $group['qty_per_koli'] * $group['koli'],
+                    'koli' => $group['koli'],
+                    'qty_per_koli' => $group['qty_per_koli'],
+                    'input_unit' => 'koli',
+                    'note' => $index === 0 ? ($item->note ?? '') : '',
+                ])->all();
             })->values(),
         ]);
     }
@@ -790,16 +817,7 @@ class InboundController extends Controller
                 'status' => InboundScanStatus::PENDING_SCAN,
             ]);
 
-            foreach ($validated['items'] as $row) {
-                InboundItem::create([
-                    'inbound_transaction_id' => $transaction->id,
-                    'item_id' => $row['item_id'],
-                    'qty' => $row['qty'],
-                    'koli' => $row['koli'],
-                    'input_unit' => $row['input_unit'],
-                    'note' => $row['note'] ?? null,
-                ]);
-            }
+            $this->createInboundItems($transaction, $validated['items']);
 
             DB::commit();
         } catch (ValidationException $e) {
@@ -845,6 +863,7 @@ class InboundController extends Controller
                 ], 422);
             }
 
+            $oldLayout = $this->koliLayout($transaction->items()->get());
             InboundItem::where('inbound_transaction_id', $transaction->id)->delete();
 
             $update = [
@@ -870,15 +889,14 @@ class InboundController extends Controller
 
             $transaction->update($update);
 
-            foreach ($validated['items'] as $row) {
-                InboundItem::create([
-                    'inbound_transaction_id' => $transaction->id,
-                    'item_id' => $row['item_id'],
-                    'qty' => $row['qty'],
-                    'koli' => $row['koli'],
-                    'input_unit' => $row['input_unit'],
-                    'note' => $row['note'] ?? null,
-                ]);
+            $this->createInboundItems($transaction, $validated['items']);
+
+            // Label QR yang sudah tertempel mengikuti rincian lama; kalau rincian berubah, QR wajib dicetak ulang.
+            $qrReprintRequired = false;
+            if ($transaction->qr_printed_at && $oldLayout !== $this->koliLayout($transaction->items()->get())) {
+                $transaction->qr_printed_at = null;
+                $transaction->save();
+                $qrReprintRequired = true;
             }
 
             DB::commit();
@@ -905,7 +923,10 @@ class InboundController extends Controller
         }
 
         return response()->json([
-            'message' => 'Inbound berhasil diperbarui.',
+            'message' => $qrReprintRequired
+                ? 'Inbound berhasil diperbarui. Rincian koli berubah, cetak ulang QR koli sebelum scan dan ganti label lama.'
+                : 'Inbound berhasil diperbarui.',
+            'qr_reprint_required' => $qrReprintRequired,
         ]);
     }
 
@@ -985,6 +1006,8 @@ class InboundController extends Controller
             'items.*.item_id' => ['required', 'integer', 'exists:items,id'],
             'items.*.qty' => ['required', 'integer', 'min:1'],
             'items.*.koli' => ['nullable', 'integer', 'min:1'],
+            'items.*.qty_per_koli' => ['nullable', 'integer', 'min:1', 'max:4294967295'],
+            'confirm_koli_size' => ['nullable', 'boolean'],
             'items.*.input_unit' => $type === 'return'
                 ? ['nullable', Rule::in(['pcs', 'koli'])]
                 : ['nullable', Rule::in(['koli'])],
@@ -1017,6 +1040,7 @@ class InboundController extends Controller
                     'item_id' => (int) $row['item_id'],
                     'qty' => (int) $row['qty'],
                     'koli' => isset($row['koli']) && (int) $row['koli'] > 0 ? (int) $row['koli'] : null,
+                    'qty_per_koli' => isset($row['qty_per_koli']) && (int) $row['qty_per_koli'] > 0 ? (int) $row['qty_per_koli'] : null,
                     'input_unit' => $type === 'return' && in_array(($row['input_unit'] ?? 'koli'), ['pcs', 'koli'], true)
                         ? ($row['input_unit'] ?? 'koli')
                         : 'koli',
@@ -1030,19 +1054,12 @@ class InboundController extends Controller
             ]);
         }
 
-        $duplicates = $items->groupBy('item_id')->filter(fn ($rows) => $rows->count() > 1);
-        if ($duplicates->isNotEmpty()) {
-            throw ValidationException::withMessages([
-                'items' => 'Item tidak boleh duplikat pada inbound',
-            ]);
-        }
-
         BundleService::assertPhysicalItems(
-            $items->pluck('item_id')->all(),
+            $items->pluck('item_id')->unique()->values()->all(),
             'Bundle tidak bisa digunakan pada inbound karena tidak memiliki stok fisik.'
         );
 
-        $itemMap = Item::whereIn('id', $items->pluck('item_id')->all())
+        $itemMap = Item::whereIn('id', $items->pluck('item_id')->unique()->all())
             ->get(['id', 'sku', 'name', 'koli_qty', 'item_type'])
             ->keyBy('id');
 
@@ -1051,7 +1068,7 @@ class InboundController extends Controller
             : null;
         $pcsWarehouseCodes = [WarehouseService::displayWarehouseCode(), WarehouseService::damagedWarehouseCode()];
 
-        $normalized = $items->map(function ($row, $index) use ($itemMap, $type, $destinationWarehouse, $pcsWarehouseCodes) {
+        $resolvedRows = $items->map(function ($row, $index) use ($itemMap, $type, $destinationWarehouse, $pcsWarehouseCodes) {
             $item = $itemMap->get($row['item_id']);
             if (! $item) {
                 throw ValidationException::withMessages([
@@ -1066,28 +1083,95 @@ class InboundController extends Controller
                     ]);
                 }
 
-                $resolved = [
-                    'qty' => (int) $row['qty'],
-                    'koli' => null,
-                ];
-            } else {
-                try {
-                    $resolved = InboundScanExpectation::resolve($item, (int) $row['qty'], $row['koli']);
-                } catch (ValidationException $e) {
-                    $message = collect($e->errors())->flatten()->first() ?? $e->getMessage();
-                    throw ValidationException::withMessages([
-                        "items.{$index}.qty" => $message,
-                        "items.{$index}.koli" => $message,
-                    ]);
-                }
+                return $row + ['index' => $index, 'qty_per_koli_resolved' => null, 'item' => $item];
             }
 
-            return [
-                'item_id' => (int) $row['item_id'],
+            try {
+                $resolved = InboundScanExpectation::resolve($item, (int) $row['qty'], $row['koli'], $row['qty_per_koli']);
+            } catch (ValidationException $e) {
+                $message = collect($e->errors())->flatten()->first() ?? $e->getMessage();
+                throw ValidationException::withMessages([
+                    "items.{$index}.qty" => $message,
+                    "items.{$index}.koli" => $message,
+                ]);
+            }
+
+            return array_merge($row, [
+                'index' => $index,
                 'qty' => $resolved['qty'],
                 'koli' => $resolved['koli'],
-                'input_unit' => $row['input_unit'],
-                'note' => $row['note'],
+                'qty_per_koli_resolved' => $resolved['qty_per_koli'],
+                'item' => $item,
+            ]);
+        });
+
+        // Satu SKU boleh beberapa baris hanya untuk penerimaan barang dengan isi/koli berbeda (multi isi/koli).
+        $resolvedRows->groupBy('item_id')->each(function ($rows) use ($type) {
+            if ($rows->count() < 2) {
+                return;
+            }
+            $first = $rows->first();
+            $sku = $first['item']->sku;
+            $sizes = $rows->pluck('qty_per_koli_resolved');
+            if ($type !== 'receipt' || $rows->contains(fn ($row) => $row['input_unit'] !== 'koli')) {
+                throw ValidationException::withMessages([
+                    "items.{$rows->last()['index']}.item_id" => 'Item tidak boleh duplikat pada inbound',
+                ]);
+            }
+            if ($sizes->unique()->count() !== $sizes->count()) {
+                throw ValidationException::withMessages([
+                    "items.{$rows->last()['index']}.item_id" => "SKU {$sku} dengan isi/koli yang sama tidak boleh dua baris. Gabungkan jumlah kolinya.",
+                ]);
+            }
+        });
+
+        // Isi/koli berbeda dari standar master boleh diketik bebas, tetapi harus dikonfirmasi (cegah salah ketik).
+        $nonStandard = $resolvedRows
+            ->filter(fn ($row) => $row['qty_per_koli_resolved'] !== null
+                && (int) ($row['item']->koli_qty ?? 0) > 0
+                && (int) $row['qty_per_koli_resolved'] !== (int) $row['item']->koli_qty)
+            ->map(fn ($row) => [
+                'sku' => $row['item']->sku,
+                'name' => $row['item']->name,
+                'qty_per_koli' => (int) $row['qty_per_koli_resolved'],
+                'standard_qty_per_koli' => (int) $row['item']->koli_qty,
+                'koli' => (int) $row['koli'],
+            ])
+            ->values();
+        if ($nonStandard->isNotEmpty() && ! $request->boolean('confirm_koli_size')) {
+            throw new HttpResponseException(response()->json([
+                'message' => 'Ada isi/koli yang berbeda dari isi standar master item. Pastikan isinya benar sebelum disimpan.',
+                'action' => 'confirm_koli_size',
+                'details' => $nonStandard->all(),
+            ], 409));
+        }
+
+        $normalized = $resolvedRows->groupBy('item_id')->map(function ($rows) {
+            $first = $rows->first();
+            if ($first['input_unit'] === 'pcs') {
+                return [
+                    'item_id' => (int) $first['item_id'],
+                    'qty' => (int) $first['qty'],
+                    'koli' => null,
+                    'koli_breakdown' => null,
+                    'input_unit' => 'pcs',
+                    'note' => $first['note'],
+                ];
+            }
+
+            $breakdown = KoliBreakdown::normalize($rows->map(fn ($row) => [
+                'qty_per_koli' => $row['qty_per_koli_resolved'],
+                'koli' => $row['koli'],
+            ]));
+            $notes = $rows->pluck('note')->map(fn ($note) => trim((string) $note))->filter()->unique()->implode('; ');
+
+            return [
+                'item_id' => (int) $first['item_id'],
+                'qty' => KoliBreakdown::totalQty($breakdown),
+                'koli' => KoliBreakdown::totalKoli($breakdown),
+                'koli_breakdown' => $breakdown,
+                'input_unit' => 'koli',
+                'note' => $notes !== '' ? $notes : null,
             ];
         })->values()->all();
 
@@ -1101,6 +1185,46 @@ class InboundController extends Controller
             : null;
 
         return $validated;
+    }
+
+    /**
+     * @param  array<int, array<string, mixed>>  $rows
+     */
+    private function createInboundItems(InboundTransaction $transaction, array $rows): void
+    {
+        $items = Item::whereIn('id', collect($rows)->pluck('item_id')->all())->get()->keyBy('id');
+
+        foreach ($rows as $row) {
+            InboundItem::create([
+                'inbound_transaction_id' => $transaction->id,
+                'item_id' => $row['item_id'],
+                'qty' => $row['qty'],
+                'koli' => $row['koli'],
+                'koli_breakdown' => $row['koli_breakdown'] ?? null,
+                'input_unit' => $row['input_unit'],
+                'note' => $row['note'] ?? null,
+            ]);
+
+            $item = $items->get($row['item_id']);
+            if ($item && ! empty($row['koli_breakdown'])) {
+                ItemKoliSize::registerSizes($item, collect($row['koli_breakdown'])->pluck('qty_per_koli'));
+            }
+        }
+    }
+
+    /**
+     * Susunan koli per SKU, dipakai untuk mendeteksi perubahan yang membuat label QR lama tidak berlaku.
+     *
+     * @param  \Illuminate\Support\Collection<int, InboundItem>  $items
+     * @return array<int, array<int, mixed>>
+     */
+    private function koliLayout($items): array
+    {
+        return $items
+            ->filter(fn (InboundItem $row) => ($row->input_unit ?: 'koli') === 'koli')
+            ->sortBy('item_id')
+            ->mapWithKeys(fn (InboundItem $row) => [(int) $row->item_id => KoliBreakdown::unitSizes($row->koliBreakdown())])
+            ->all();
     }
 
     private function suratJalanImageUrl(InboundTransaction $transaction): ?string

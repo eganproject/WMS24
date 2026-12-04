@@ -210,7 +210,7 @@
     </div>
 
     <div class="card">
-        <div class="section-title">Scan SKU</div>
+        <div class="section-title" id="scan_section_title">Scan SKU</div>
         <div class="muted" id="scan_unit_hint">Setiap scan SKU dihitung sebagai 1 koli.</div>
         <div class="scan-actions">
             <div class="scan-row">
@@ -410,6 +410,7 @@
                         <div style="color:#64748b; font-size:12px;">${unitLabel} ${scannedKoli}/${expectedKoli}</div>
                         ${expectedQty !== '-' ? `<div style="color:#64748b; font-size:12px;">Qty ${scannedQty}/${expectedQty}</div>` : ''}
                         ${diffLine}
+                        ${row.missing_label ? `<div style="color:#b91c1c; font-size:12px;">Belum discan: ${escapeHtml(row.missing_label)}</div>` : ''}
                     </li>
                 `;
             }).join('');
@@ -497,6 +498,9 @@
         state.transaction = transaction || null;
         if (!transaction) {
             if (el.scanUnitHint) el.scanUnitHint.textContent = 'Setiap scan SKU dihitung sebagai 1 koli.';
+            const scanTitleEl = document.getElementById('scan_section_title');
+            if (scanTitleEl) scanTitleEl.textContent = 'Scan SKU';
+            if (el.skuCode) el.skuCode.placeholder = 'Scan SKU';
             if (el.btnScanSku) el.btnScanSku.textContent = 'Tambah 1 Koli';
             el.resultCard.style.display = 'none';
             el.btnCompleteInbound.disabled = true;
@@ -512,11 +516,17 @@
         const items = Array.isArray(transaction.items) ? transaction.items : [];
         const isReturn = transaction.type === 'return';
         const scanUnitLabel = isReturn ? 'Unit' : 'Koli';
+        const qrRequired = !isReturn && !!transaction.qr_required;
         if (el.scanUnitHint) {
             el.scanUnitHint.textContent = isReturn
                 ? 'Setiap scan dihitung sebagai 1 unit sesuai satuan dokumen (Koli atau PCS).'
-                : 'Setiap scan SKU dihitung sebagai 1 koli.';
+                : (qrRequired
+                    ? 'Scan QR koli pada label dus. Isi tiap dus dibaca dari QR-nya, barcode SKU ditolak.'
+                    : 'Setiap scan SKU dihitung sebagai 1 koli.');
         }
+        const scanTitle = document.getElementById('scan_section_title');
+        if (scanTitle) scanTitle.textContent = qrRequired ? 'Scan QR Koli' : 'Scan SKU';
+        if (el.skuCode) el.skuCode.placeholder = qrRequired ? 'Scan QR koli' : 'Scan SKU';
         if (el.btnScanSku) el.btnScanSku.textContent = isReturn ? 'Tambah 1 Unit' : 'Tambah 1 Koli';
         const meta = [
             transaction.warehouse ? `Gudang: ${transaction.warehouse}` : null,
@@ -558,7 +568,7 @@
                     <div class="result-row">
                         <div>
                             <strong>${escapeHtml(row.sku || '-')}</strong>
-                            <div class="result-meta">${escapeHtml(row.item_name || '-')} • ${isReturn && row.input_unit === 'pcs' ? '1 PCS/scan' : `${row.qty_per_koli || 0} pcs/koli`}</div>
+                            <div class="result-meta">${escapeHtml(row.item_name || '-')} • ${isReturn && row.input_unit === 'pcs' ? '1 PCS/scan' : (row.koli_breakdown_label ? `Isi campur: ${escapeHtml(row.koli_breakdown_label)}` : `${row.qty_per_koli || 0} pcs/koli`)}</div>
                             <div class="result-meta">Qty ${row.scanned_qty || 0}/${row.expected_qty || 0} • ${unitLabel} ${row.scanned_koli || 0}/${row.expected_koli || 0}</div>
                         </div>
                         <div class="count-pill${pillClass}">${pillText}</div>
@@ -620,7 +630,7 @@
             } else {
                 setStatus(el.scanStatus, tx?.type === 'return'
                     ? 'Scan SKU untuk menambah 1 unit.'
-                    : 'Scan SKU untuk menambah 1 koli.', 'muted');
+                    : (tx?.qr_required ? 'Scan QR koli pada label dus untuk menambah 1 koli.' : 'Scan SKU untuk menambah 1 koli.'), 'muted');
                 el.skuCode.focus();
             }
         } catch (error) {

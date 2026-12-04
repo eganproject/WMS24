@@ -70,7 +70,7 @@ class ItemStocksExport implements FromCollection, WithHeadings, WithMapping, Sho
             'Total Stok Baik',
             'Total Fisik',
             "Rincian Koli QR {$defaultLabel}",
-            "Tanpa Rincian {$defaultLabel}",
+            "Stok Ecer {$defaultLabel}",
             'Cek Koli',
         ];
     }

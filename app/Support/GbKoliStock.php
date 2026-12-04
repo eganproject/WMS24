@@ -88,7 +88,7 @@ class GbKoliStock
         return self::forItems([$itemId])->get($itemId);
     }
 
-    /** Contoh: "10 koli × 24 + 2 koli × 20 + 5 pcs tanpa rincian". */
+    /** Contoh: "10 koli × 24 + 2 koli × 20 + 5 pcs stok ecer". */
     public static function label(array $breakdown, int $stock): string
     {
         $parts = [];
@@ -97,7 +97,7 @@ class GbKoliStock
         }
         $untracked = max(0, $stock - KoliBreakdown::totalQty($breakdown));
         if ($untracked > 0) {
-            $parts[] = number_format($untracked, 0, ',', '.').' pcs tanpa rincian';
+            $parts[] = number_format($untracked, 0, ',', '.').' pcs stok ecer';
         }
 
         return $parts === [] ? '-' : implode(' + ', $parts);

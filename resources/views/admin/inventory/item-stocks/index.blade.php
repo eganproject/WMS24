@@ -536,7 +536,7 @@
             const untracked = Number(row.gb_koli_untracked || 0);
             const badges = groups.map((g) => `<span class="badge badge-light-info">${formatStockNumber(g.koli)} koli × ${formatStockNumber(g.qty_per_koli)}</span>`);
             if (groups.length && untracked > 0) {
-                badges.push(`<span class="badge badge-light-warning">${formatStockNumber(untracked)} pcs tanpa rincian</span>`);
+                badges.push(`<span class="badge badge-light-warning">${formatStockNumber(untracked)} pcs stok ecer</span>`);
             }
             if (row.gb_koli_mismatch) {
                 badges.push(`<span class="badge badge-light-danger" title="Total isi QR koli tersedia lebih besar dari stok pcs Gudang Besar">Koli tidak cocok: QR ${formatStockNumber(row.gb_koli_qty)} pcs</span>`);

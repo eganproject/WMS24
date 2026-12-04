@@ -244,7 +244,7 @@ class OutboundManualQcController extends Controller
                     DB::rollBack();
                     return response()->json([
                         'message' => sprintf(
-                            'Stok tanpa rincian koli SKU %s tinggal %d pcs (koli ber-QR: %s). Dus utuh wajib discan QR koli. Lanjutkan scan SKU hanya bila QR dus hilang/rusak.',
+                            'Stok ecer (tanpa QR koli) SKU %s tinggal %d pcs (koli ber-QR: %s). Dus utuh wajib discan QR koli. Lanjutkan scan SKU hanya bila QR dus hilang/rusak.',
                             $target->sku,
                             $available,
                             $gb['koli_breakdown'] ? \App\Support\KoliBreakdown::label($gb['koli_breakdown']) : '-'
@@ -499,7 +499,7 @@ class OutboundManualQcController extends Controller
         if ($unitQty > $remaining) {
             if (!$openBox) {
                 return response()->json([
-                    'message' => "Isi dus {$unitQty} pcs melebihi sisa kebutuhan SKU {$target->sku} ({$remaining} pcs). Buka dus dan ambil {$remaining} pcs? Sisa ".($unitQty - $remaining).' pcs tetap di Gudang Besar sebagai stok tanpa rincian koli.',
+                    'message' => "Isi dus {$unitQty} pcs melebihi sisa kebutuhan SKU {$target->sku} ({$remaining} pcs). Buka dus dan ambil {$remaining} pcs? Sisa ".($unitQty - $remaining).' pcs tetap di Gudang Besar sebagai stok ecer.',
                     'action' => 'confirm_open_box',
                     'details' => [
                         'code' => $unit->code,

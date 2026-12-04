@@ -9,7 +9,7 @@
         <div class="card-title">
             <div>
                 <div class="fw-bolder fs-4">Rincian Koli {{ $warehouseLabel }}</div>
-                <div class="text-muted fs-7">Koli ber-QR dari penerimaan yang masih ada di {{ $warehouseLabel }}, dikelompokkan per isi/koli. "Tanpa rincian" = stok pcs yang tidak punya QR koli (stok lama, dus dibuka, retur). "Tidak cocok" = total isi QR koli lebih besar dari stok pcs; cek fisik atau riwayat QR. Laporan ini hanya membaca data.</div>
+                <div class="text-muted fs-7">Koli ber-QR dari penerimaan yang masih ada di {{ $warehouseLabel }}, dikelompokkan per isi/koli. "Stok ecer" = stok pcs yang tidak punya QR koli (stok lama, sisa dus dibuka, retur). "Tidak cocok" = total isi QR koli lebih besar dari stok pcs; cek fisik atau riwayat QR. Laporan ini hanya membaca data.</div>
             </div>
         </div>
     </div>
@@ -34,7 +34,7 @@
                     <option value="mismatch">Tidak cocok</option>
                     <option value="mixed">Isi campur</option>
                     <option value="with_koli">Punya QR koli</option>
-                    <option value="untracked">Ada stok tanpa rincian</option>
+                    <option value="untracked">Ada stok ecer</option>
                 </select>
                 <button id="filter_reset" type="button" class="btn btn-light">Reset</button>
             </div>
@@ -44,7 +44,7 @@
         <div class="table-responsive">
             <table class="table align-middle table-row-dashed fs-6 gy-5" id="gb_koli_table">
                 <thead><tr class="text-start text-gray-400 fw-bolder fs-7 text-uppercase gs-0">
-                    <th>SKU</th><th>Nama Item</th><th class="text-end">Stok (pcs)</th><th>Koli ber-QR</th><th class="text-end">Isi QR (pcs)</th><th class="text-end">Tanpa Rincian (pcs)</th><th>Cek</th><th class="text-end">Aksi</th>
+                    <th>SKU</th><th>Nama Item</th><th class="text-end">Stok (pcs)</th><th>Koli ber-QR</th><th class="text-end">Isi QR (pcs)</th><th class="text-end">Stok Ecer (pcs)</th><th>Cek</th><th class="text-end">Aksi</th>
                 </tr></thead>
                 <tbody></tbody>
             </table>

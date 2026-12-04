@@ -192,7 +192,7 @@ class MultiKoliTest extends TestCase
             ->assertJsonPath('transaction.uses_koli_qr', true)
             ->json('transaction.session.id');
 
-        // Stok tanpa rincian hanya 2 pcs; scan SKU 6 pcs minta konfirmasi (dus utuh wajib QR).
+        // Stok ecer hanya 2 pcs; scan SKU 6 pcs minta konfirmasi (dus utuh wajib QR).
         $this->actingAs($this->user)
             ->postJson(route('admin.outbound.manual-qc.scan-sku'), ['session_id' => $sessionId, 'code' => 'MK-OUT-1', 'qty' => 6])
             ->assertStatus(409)

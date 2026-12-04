@@ -33,7 +33,7 @@ class GbKoliReportController extends Controller
 
         return view('admin.reports.gb-koli.index', [
             'dataUrl' => route('admin.reports.gb-koli.data'),
-            'unitsUrl' => route('admin.reports.gb-koli.units', ['item' => ':id']),
+            'unitsUrl' => route('admin.reports.gb-koli.show', ['item' => ':id']),
             'updateUrl' => route('admin.reports.gb-koli.update'),
             'canUpdate' => auth()->user() && \App\Support\Permission::can(auth()->user(), 'admin.reports.gb-koli.index', 'update'),
             'warehouseLabel' => Warehouse::where('id', $warehouseId)->value('name') ?? 'Gudang Besar',

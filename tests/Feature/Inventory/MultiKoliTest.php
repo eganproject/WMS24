@@ -302,7 +302,7 @@ class MultiKoliTest extends TestCase
             ->assertJsonPath('data.0.is_mixed', true);
 
         $this->actingAs($this->user)
-            ->getJson(route('admin.reports.gb-koli.units', $item->id))
+            ->getJson(route('admin.reports.gb-koli.show', $item->id))
             ->assertOk()
             ->assertJsonCount(2, 'units');
 

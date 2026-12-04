@@ -5,6 +5,7 @@ namespace App\Exports;
 use App\Models\Item;
 use App\Models\Warehouse;
 use App\Support\BundleService;
+use App\Support\GbKoliStock;
 use App\Support\ItemTextSearch;
 use App\Support\WarehouseService;
 use Illuminate\Support\Collection;
@@ -36,8 +37,15 @@ class ItemStocksExport implements FromCollection, WithHeadings, WithMapping, Sho
         } elseif ($this->status !== 'all') {
             $query->where('status', Item::STATUS_ACTIVE);
         }
-        return $query->get();
+        $rows = $query->get();
+        // Rincian koli Gudang Besar dihitung sekali untuk semua item (bukan per baris).
+        $singleIds = $rows->reject(fn (Item $item) => $item->isBundle())->pluck('id')->map(fn ($id) => (int) $id)->all();
+        $this->gbKoli = $singleIds === [] ? collect() : GbKoliStock::forItems($singleIds);
+
+        return $rows;
     }
+
+    private ?Collection $gbKoli = null;
 
     public function headings(): array
     {
@@ -61,6 +69,9 @@ class ItemStocksExport implements FromCollection, WithHeadings, WithMapping, Sho
             "Stok {$damagedLabel}",
             'Total Stok Baik',
             'Total Fisik',
+            "Rincian Koli QR {$defaultLabel}",
+            "Tanpa Rincian {$defaultLabel}",
+            'Cek Koli',
         ];
     }
 
@@ -83,6 +94,7 @@ class ItemStocksExport implements FromCollection, WithHeadings, WithMapping, Sho
         $koliQty = $isBundle ? 0 : max(0, (int) ($row->koli_qty ?? 0));
         $mainKoli = (!$isBundle && $koliQty > 0) ? intdiv((int) $stockMain, $koliQty) : null;
         $mainKoliRemainder = (!$isBundle && $koliQty > 0) ? ((int) $stockMain % $koliQty) : null;
+        $gb = $isBundle ? null : ($this->gbKoli?->get((int) $row->id) ?? GbKoliStock::forItem((int) $row->id));
 
         return [
             $row->id,
@@ -100,6 +112,9 @@ class ItemStocksExport implements FromCollection, WithHeadings, WithMapping, Sho
             $stockDamaged,
             $stockGoodTotal,
             $isBundle ? $stockGoodTotal : ($stockGoodTotal + $stockDamaged),
+            $gb ? (($gb['koli_breakdown'] ?? []) !== [] ? \App\Support\KoliBreakdown::label($gb['koli_breakdown']) : '-') : '-',
+            $gb ? (int) $gb['untracked_qty'] : '-',
+            $gb ? ($gb['mismatch'] ? 'Tidak cocok: QR koli '.$gb['koli_qty'].' pcs > stok '.$gb['stock'].' pcs' : 'OK') : '-',
         ];
     }
 }

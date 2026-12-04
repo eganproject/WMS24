@@ -24,9 +24,11 @@ class InboundTransaction extends Model
         'approved_at',
         'created_by',
         'approved_by',
+        'qr_printed_at',
     ];
 
     protected $casts = [
+        'qr_printed_at' => 'datetime',
         'surat_jalan_at' => 'datetime',
         'transacted_at' => 'datetime',
         'approved_at' => 'datetime',

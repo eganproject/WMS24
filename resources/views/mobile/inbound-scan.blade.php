@@ -410,6 +410,7 @@
                         <div style="color:#64748b; font-size:12px;">${unitLabel} ${scannedKoli}/${expectedKoli}</div>
                         ${expectedQty !== '-' ? `<div style="color:#64748b; font-size:12px;">Qty ${scannedQty}/${expectedQty}</div>` : ''}
                         ${diffLine}
+                        ${row.missing_label ? `<div style="color:#b91c1c; font-size:12px;">Belum discan: ${escapeHtml(row.missing_label)}</div>` : ''}
                     </li>
                 `;
             }).join('');
@@ -558,7 +559,7 @@
                     <div class="result-row">
                         <div>
                             <strong>${escapeHtml(row.sku || '-')}</strong>
-                            <div class="result-meta">${escapeHtml(row.item_name || '-')} • ${isReturn && row.input_unit === 'pcs' ? '1 PCS/scan' : `${row.qty_per_koli || 0} pcs/koli`}</div>
+                            <div class="result-meta">${escapeHtml(row.item_name || '-')} • ${isReturn && row.input_unit === 'pcs' ? '1 PCS/scan' : (row.koli_breakdown_label ? `Isi campur: ${escapeHtml(row.koli_breakdown_label)}` : `${row.qty_per_koli || 0} pcs/koli`)}</div>
                             <div class="result-meta">Qty ${row.scanned_qty || 0}/${row.expected_qty || 0} • ${unitLabel} ${row.scanned_koli || 0}/${row.expected_koli || 0}</div>
                         </div>
                         <div class="count-pill${pillClass}">${pillText}</div>

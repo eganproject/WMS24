@@ -14,6 +14,7 @@ class InboundItem extends Model
         'item_id',
         'qty',
         'koli',
+        'koli_breakdown',
         'input_unit',
         'note',
     ];
@@ -21,7 +22,22 @@ class InboundItem extends Model
     protected $casts = [
         'qty' => 'integer',
         'koli' => 'integer',
+        'koli_breakdown' => 'array',
     ];
+
+    /**
+     * Rincian koli baris ini. Data lama tanpa rincian dihitung dari qty ÷ koli (satu isi/koli).
+     *
+     * @return array<int, array{qty_per_koli:int,koli:int}>|null
+     */
+    public function koliBreakdown(): ?array
+    {
+        if (is_array($this->koli_breakdown) && $this->koli_breakdown !== []) {
+            return \App\Support\KoliBreakdown::normalize($this->koli_breakdown);
+        }
+
+        return \App\Support\KoliBreakdown::fromQtyAndKoli((int) $this->qty, $this->koli);
+    }
 
     public function transaction()
     {

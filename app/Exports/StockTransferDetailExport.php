@@ -51,13 +51,14 @@ class StockTransferDetailExport implements FromArray, WithTitle, ShouldAutoSize,
         ];
 
         foreach ($this->transfer->items as $itemRow) {
-            $qtyPerKoli = (int) ($itemRow->item?->koli_qty ?? 0);
+            $breakdown = $itemRow->koliBreakdown();
+            $qtyPerKoli = \App\Support\KoliBreakdown::uniformSize($breakdown);
             $rows[] = [
                 $itemRow->item?->sku ?? '-',
                 $itemRow->item?->name ?? '-',
-                $qtyPerKoli > 0 ? $qtyPerKoli : '-',
+                $qtyPerKoli > 0 ? $qtyPerKoli : ($breakdown ? 'Campur' : '-'),
                 (int) $itemRow->qty,
-                $this->formatKoliBreakdown((int) $itemRow->qty, $qtyPerKoli) ?: '-',
+                \App\Support\KoliBreakdown::documentLabel($breakdown, (int) $itemRow->qty) ?: '-',
                 (int) $itemRow->qty_ok,
                 $this->formatKoliBreakdown((int) $itemRow->qty_ok, $qtyPerKoli) ?: '-',
                 (int) $itemRow->qty_reject,

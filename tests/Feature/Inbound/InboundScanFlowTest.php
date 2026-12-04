@@ -223,12 +223,22 @@ class InboundScanFlowTest extends TestCase
             'warehouse_id' => $warehouse->id,
         ]);
 
+        // Scan penerimaan baru bisa dimulai setelah QR koli dicetak.
+        $this->actingAs($scanner)
+            ->postJson(route('mobile.inbound-scan.open'), [
+                'transaction_id' => $transaction->id,
+            ])
+            ->assertStatus(422);
+
+        $this->printQr($admin, $transaction);
+
         $this->actingAs($scanner)
             ->postJson(route('mobile.inbound-scan.open'), [
                 'transaction_id' => $transaction->id,
             ])
             ->assertOk()
             ->assertJsonPath('transaction.status', 'scanning')
+            ->assertJsonPath('transaction.qr_required', true)
             ->assertJsonPath('transaction.summary.expected_koli', 2)
             ->assertJsonPath('transaction.items.0.qty_per_koli', 10);
 
@@ -243,10 +253,28 @@ class InboundScanFlowTest extends TestCase
             ->assertJsonPath('transaction.summary.scanned_koli', 1)
             ->assertJsonPath('transaction.summary.scanned_qty', 10);
 
+        // Barcode SKU biasa ditolak: koli wajib discan dari QR-nya.
         $this->actingAs($scanner)
             ->postJson(route('mobile.inbound-scan.scan-sku'), [
                 'session_id' => $session->id,
                 'code' => 'SKU-IN-001',
+            ])
+            ->assertStatus(422)
+            ->assertJsonPath('message', 'Scan QR koli pada label dus, bukan barcode SKU.');
+
+        // QR yang sama tidak boleh terhitung dua kali.
+        $this->actingAs($scanner)
+            ->postJson(route('mobile.inbound-scan.scan-sku'), [
+                'session_id' => $session->id,
+                'code' => 'INB~'.$transaction->code.'~SKU-IN-001~1',
+            ])
+            ->assertStatus(422)
+            ->assertJsonPath('transaction', null);
+
+        $this->actingAs($scanner)
+            ->postJson(route('mobile.inbound-scan.scan-sku'), [
+                'session_id' => $session->id,
+                'code' => 'INB~'.$transaction->code.'~SKU-IN-001~2',
             ])
             ->assertOk()
             ->assertJsonPath('transaction.summary.scanned_koli', 2)
@@ -263,10 +291,9 @@ class InboundScanFlowTest extends TestCase
         $this->actingAs($scanner)
             ->postJson(route('mobile.inbound-scan.scan-sku'), [
                 'session_id' => $session->id,
-                'code' => 'SKU-IN-001',
+                'code' => 'INB~'.$transaction->code.'~SKU-IN-001~3',
             ])
-            ->assertStatus(422)
-            ->assertJsonPath('message', 'Scan inbound tidak boleh melebihi jumlah penerimaan barang.');
+            ->assertStatus(422);
 
         $this->actingAs($scanner)
             ->postJson(route('mobile.inbound-scan.complete'), [
@@ -329,6 +356,7 @@ class InboundScanFlowTest extends TestCase
             ->assertOk();
 
         $transaction = InboundTransaction::firstOrFail();
+        $this->printQr($admin, $transaction);
 
         $this->actingAs($scanner)
             ->postJson(route('mobile.inbound-scan.open'), [
@@ -387,6 +415,7 @@ class InboundScanFlowTest extends TestCase
             ->assertOk();
 
         $transaction = InboundTransaction::firstOrFail();
+        $this->printQr($admin, $transaction);
 
         $this->actingAs($scanner)
             ->postJson(route('mobile.inbound-scan.open'), [
@@ -400,7 +429,7 @@ class InboundScanFlowTest extends TestCase
         $this->actingAs($scanner)
             ->postJson(route('mobile.inbound-scan.scan-sku'), [
                 'session_id' => $session->id,
-                'code' => 'SKU-IN-003',
+                'code' => 'INB~'.$transaction->code.'~SKU-IN-003~1',
             ])
             ->assertOk()
             ->assertJsonPath('transaction.summary.scanned_koli', 1)
@@ -411,7 +440,8 @@ class InboundScanFlowTest extends TestCase
                 'session_id' => $session->id,
             ])
             ->assertStatus(409)
-            ->assertJsonPath('action', 'confirm_variance');
+            ->assertJsonPath('action', 'confirm_variance')
+            ->assertJsonPath('details.0.missing_label', '1 koli × 10');
 
         $this->actingAs($scanner)
             ->postJson(route('mobile.inbound-scan.complete'), [
@@ -440,6 +470,13 @@ class InboundScanFlowTest extends TestCase
             'warehouse_id' => $warehouse->id,
             'stock' => 10,
         ]);
+    }
+
+    private function printQr(User $admin, InboundTransaction $transaction): void
+    {
+        $this->actingAs($admin)
+            ->get(route('admin.inbound.receipts.qr-pdf', $transaction->id))
+            ->assertOk();
     }
 
     private function createUserWithRole(string $slug): User

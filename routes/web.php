@@ -46,6 +46,7 @@ use App\Http\Controllers\Admin\StockOpnameReportController;
 use App\Http\Controllers\Admin\ReplenishmentReportController;
 use App\Http\Controllers\Admin\DisplayReceiptReportController;
 use App\Http\Controllers\Admin\StockTransferReportController;
+use App\Http\Controllers\Admin\GbKoliReportController;
 use App\Http\Controllers\Admin\StockBalanceReportController;
 use App\Http\Controllers\Admin\RoleController;
 use App\Http\Controllers\Admin\MenuController;
@@ -538,6 +539,9 @@ Route::middleware(['auth', 'verified', 'menu.permission'])->prefix('admin')->as(
         Route::get('/stock-transfers', [StockTransferReportController::class, 'index'])->name('stock-transfers.index');
         Route::get('/stock-transfers/data', [StockTransferReportController::class, 'data'])->name('stock-transfers.data');
         Route::get('/stock-transfers/chart-data', [StockTransferReportController::class, 'chartData'])->name('stock-transfers.chart-data');
+        Route::get('/gb-koli', [GbKoliReportController::class, 'index'])->name('gb-koli.index');
+        Route::get('/gb-koli/data', [GbKoliReportController::class, 'data'])->name('gb-koli.data');
+        Route::get('/gb-koli/items/{item}/units', [GbKoliReportController::class, 'units'])->name('gb-koli.units');
         Route::get('/stock-balance', [StockBalanceReportController::class, 'index'])->name('stock-balance.index');
         Route::get('/stock-balance/data', [StockBalanceReportController::class, 'data'])->name('stock-balance.data');
         Route::get('/stock-balance/export', [StockBalanceReportController::class, 'export'])->name('stock-balance.export');

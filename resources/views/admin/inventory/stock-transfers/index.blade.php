@@ -288,19 +288,24 @@
             if (!itemsContainer) return true;
             const rows = Array.from(itemsContainer.querySelectorAll('.transfer-item-row'));
             const counts = {};
+            // Transfer per koli (GB -> Display): SKU sama boleh beberapa baris asal isi/koli berbeda.
+            const rowKey = (row) => {
+                const val = row.querySelector('.transfer-item-select')?.value;
+                if (!val) return '';
+                return requiresKoliTransfer() ? `${val}|${getRowKoliQty(row)}` : val;
+            };
             rows.forEach((row) => {
-                const selectEl = row.querySelector('.transfer-item-select');
-                const val = selectEl?.value;
-                if (val) {
-                    counts[val] = (counts[val] || 0) + 1;
+                const key = rowKey(row);
+                if (key) {
+                    counts[key] = (counts[key] || 0) + 1;
                 }
             });
             let hasDuplicate = false;
             rows.forEach((row) => {
                 const selectEl = row.querySelector('.transfer-item-select');
-                const val = selectEl?.value;
+                const key = rowKey(row);
                 const errEl = row.querySelector('[data-error-for="item_id"]');
-                if (selectEl && val && counts[val] > 1) {
+                if (selectEl && key && counts[key] > 1) {
                     hasDuplicate = true;
                     if (errEl) errEl.textContent = 'Item tidak boleh duplikat';
                     selectEl.classList.add('is-invalid');
@@ -348,6 +353,22 @@
             return Number.isFinite(koliQty) ? koliQty : 0;
         };
 
+        // Isi/koli baris: isian manual bila diisi, selain itu isi standar master item.
+        const getRowKoliQty = (row) => {
+            const sizeEl = row?.querySelector('input[data-name="qty_per_koli"]');
+            const typed = parseInt(sizeEl?.value || '0', 10);
+            return Number.isFinite(typed) && typed > 0 ? typed : selectedKoliQty(row);
+        };
+
+        const fillDefaultKoliSize = (row, force = false) => {
+            const sizeEl = row?.querySelector('input[data-name="qty_per_koli"]');
+            if (!sizeEl) return;
+            const standard = selectedKoliQty(row);
+            if (force || !sizeEl.value) {
+                sizeEl.value = standard > 0 ? String(standard) : '';
+            }
+        };
+
         const koliSubtext = (label) => label ? `<div class="text-muted fs-8">${label}</div>` : '<div class="text-muted fs-8">Isi/koli belum diset</div>';
 
         const syncRowKoliMode = (row) => {
@@ -357,13 +378,21 @@
             const koliEl = row.querySelector('input[data-name="koli"]');
             const qtyEl = row.querySelector('input[data-name="qty"]');
             const hintEl = row.querySelector('[data-role="koli-hint"]');
-            const qtyPerKoli = selectedKoliQty(row);
+            const sizeEl = row.querySelector('input[data-name="qty_per_koli"]');
+            if (sizeEl) sizeEl.disabled = !showKoli;
+            if (showKoli) fillDefaultKoliSize(row);
+            const qtyPerKoli = getRowKoliQty(row);
+            const standard = selectedKoliQty(row);
 
             if (koliWrap) koliWrap.style.display = showKoli ? '' : 'none';
             if (qtyEl) qtyEl.readOnly = showKoli;
             if (hintEl) {
-                hintEl.textContent = showKoli
-                    ? (qtyPerKoli > 0 ? `Isi/koli: ${qtyPerKoli}. Qty otomatis dihitung dari koli.` : 'Isi/koli item belum diset.')
+                hintEl.innerHTML = showKoli
+                    ? (qtyPerKoli > 0
+                        ? (standard > 0 && qtyPerKoli !== standard
+                            ? `<span class="text-danger">Isi beda dari standar (${standard}).</span> Qty = koli × isi.`
+                            : 'Qty = koli × isi/koli.')
+                        : 'Isi/koli item belum diset.')
                     : '';
             }
             if (!showKoli) {
@@ -747,7 +776,7 @@
             const row = document.createElement('div');
             row.className = 'row g-3 align-items-end mb-4 transfer-item-row';
             row.innerHTML = `
-                <div class="col-md-5">
+                <div class="col-md-4">
                     <label class="required fs-6 fw-bold form-label mb-2">Item</label>
                     <select class="form-select form-select-solid transfer-item-select" data-name="item_id" required>
                         <option value=""></option>
@@ -755,11 +784,16 @@
                     </select>
                     <div class="invalid-feedback" data-error-for="item_id"></div>
                 </div>
-                <div class="col-md-2" data-role="koli-wrap" style="display:none;">
-                    <label class="required fs-6 fw-bold form-label mb-2">Koli</label>
-                    <input type="number" min="1" step="1" class="form-control form-control-solid" data-name="koli" />
+                <div class="col-md-3" data-role="koli-wrap" style="display:none;">
+                    <label class="required fs-6 fw-bold form-label mb-2">Koli × Isi/Koli</label>
+                    <div class="input-group input-group-solid">
+                        <input type="number" min="1" step="1" class="form-control form-control-solid" data-name="koli" placeholder="Koli" />
+                        <span class="input-group-text">×</span>
+                        <input type="number" min="1" step="1" class="form-control form-control-solid" data-name="qty_per_koli" placeholder="Isi" />
+                    </div>
                     <div class="form-text text-muted" data-role="koli-hint"></div>
-                    <div class="invalid-feedback" data-error-for="koli"></div>
+                    <div class="invalid-feedback d-block" data-error-for="koli"></div>
+                    <div class="invalid-feedback d-block" data-error-for="qty_per_koli"></div>
                 </div>
                 <div class="col-md-2">
                     <label class="required fs-6 fw-bold form-label mb-2">Qty</label>
@@ -781,6 +815,8 @@
             if (qtyEl) qtyEl.value = data.qty ?? '';
             const koliEl = row.querySelector('input[data-name="koli"]');
             if (koliEl) koliEl.value = data.koli ?? '';
+            const sizeEl = row.querySelector('input[data-name="qty_per_koli"]');
+            if (sizeEl) sizeEl.value = data.qty_per_koli ?? '';
             const noteEl = row.querySelector('input[data-name="note"]');
             if (noteEl) noteEl.value = data.note ?? '';
 
@@ -827,6 +863,7 @@
                     item_id: item.id,
                     qty: amount * item.koli_qty,
                     koli: amount,
+                    qty_per_koli: item.koli_qty,
                     note,
                 };
             }
@@ -983,13 +1020,19 @@
 
         itemsContainer?.addEventListener('change', (e) => {
             if (e.target.matches('.transfer-item-select')) {
-                syncRowKoliMode(e.target.closest('.transfer-item-row'));
+                const row = e.target.closest('.transfer-item-row');
+                if (requiresKoliTransfer()) fillDefaultKoliSize(row, true);
+                syncRowKoliMode(row);
                 validateUniqueItems();
             }
         });
         itemsContainer?.addEventListener('input', (e) => {
             if (e.target.matches('input[data-name="koli"]')) {
                 syncRowKoliMode(e.target.closest('.transfer-item-row'));
+            }
+            if (e.target.matches('input[data-name="qty_per_koli"]')) {
+                syncRowKoliMode(e.target.closest('.transfer-item-row'));
+                validateUniqueItems();
             }
         });
         fromWarehouseEl?.addEventListener('change', () => {
@@ -1252,12 +1295,9 @@
             if (!id) return;
             const traceabilityMode = qcForm?.querySelector('input[name="traceability_mode"]:checked')?.value || 'qr';
             if (currentQcData?.requires_koli_scan && traceabilityMode === 'qr') {
-                const incomplete = (currentQcData.items || []).some((item) => {
-                    const scannedQty = (item.scans || []).reduce((sum, scan) => sum + Number(scan.qty || 0), 0);
-                    return scannedQty !== Number(item.qty || 0);
-                });
-                if (incomplete) {
-                    if (typeof Swal !== 'undefined') Swal.fire('Error', 'Semua QR dus wajib discan sebelum QC disimpan.', 'error');
+                const totalScans = (currentQcData.items || []).reduce((sum, item) => sum + (item.scans || []).length, 0);
+                if (totalScans === 0) {
+                    if (typeof Swal !== 'undefined') Swal.fire('Error', 'Scan QR dus inbound dulu sebelum QC disimpan.', 'error');
                     return;
                 }
                 refreshScanAggregates();
@@ -1270,8 +1310,9 @@
                     return;
                 }
             }
-            const formData = new FormData(qcForm);
-            try {
+            const sendQc = async (confirmQtyAdjust = false) => {
+                const formData = new FormData(qcForm);
+                if (confirmQtyAdjust) formData.append('confirm_qty_adjust', '1');
                 const res = await fetch(qcUrlTpl.replace(':id', id), {
                     method: 'POST',
                     headers: {
@@ -1281,8 +1322,27 @@
                     body: formData,
                 });
                 const text = await res.text();
-                let json;
-                try { json = JSON.parse(text); } catch (err) {
+                let json = null;
+                try { json = JSON.parse(text); } catch (err) { json = null; }
+                return { res, json };
+            };
+            try {
+                let { res, json } = await sendQc(false);
+                if (res.status === 409 && json?.action === 'confirm_qty_adjust' && typeof Swal !== 'undefined') {
+                    const rows = (json.details || []).map((d) => `<tr><td class="text-start">${escapeHtml(d.sku || '-')}</td><td>${d.qty_transfer}</td><td>${d.qty_scanned}</td></tr>`).join('');
+                    const confirm = await Swal.fire({
+                        title: 'Sesuaikan qty transfer?',
+                        html: `<div class="mb-3">${escapeHtml(json.message || '')}</div>
+                            <table class="table table-sm table-row-bordered"><thead><tr class="fw-bold"><th class="text-start">SKU</th><th>Qty Transfer</th><th>Total Scan</th></tr></thead><tbody>${rows}</tbody></table>`,
+                        icon: 'warning',
+                        showCancelButton: true,
+                        confirmButtonText: 'Ya, sesuaikan & simpan QC',
+                        cancelButtonText: 'Batal',
+                    });
+                    if (!confirm.isConfirmed) return;
+                    ({ res, json } = await sendQc(true));
+                }
+                if (!json) {
                     if (typeof Swal !== 'undefined') Swal.fire('Error', 'Respons server tidak valid', 'error');
                     return;
                 }

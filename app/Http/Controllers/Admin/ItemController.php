@@ -9,6 +9,7 @@ use App\Models\InboundTransaction;
 use App\Models\Item;
 use App\Models\ItemBarcode;
 use App\Models\ItemBarcodeScanMiss;
+use App\Models\ItemKoliSize;
 use App\Models\ItemStock;
 use App\Models\Area;
 use App\Models\Location;
@@ -77,6 +78,7 @@ class ItemController extends Controller
             'bundleComponents.component',
             'bundleParents.bundle',
             'stocks',
+            'koliSizes',
         ]);
 
         $stocksByWarehouse = $item->stocks->keyBy('warehouse_id');
@@ -100,6 +102,7 @@ class ItemController extends Controller
             'area' => $item->resolvedArea(),
             'address' => $item->resolvedAddress(),
             'warehouseStocks' => $warehouseStocks,
+            'gbKoli' => $item->isBundle() ? null : \App\Support\GbKoliStock::forItem((int) $item->id),
         ]);
     }
 
@@ -107,7 +110,7 @@ class ItemController extends Controller
     {
         $itemPayload = null;
         if ($item) {
-            $item->load(['location', 'mainLocation', 'secondaryLocation', 'mainSecondaryLocation', 'area', 'barcodes', 'bundleComponents']);
+            $item->load(['location', 'mainLocation', 'secondaryLocation', 'mainSecondaryLocation', 'area', 'barcodes', 'bundleComponents', 'koliSizes']);
             $location = $item->location;
             $mainLocation = $item->mainLocation;
             $itemPayload = [
@@ -137,6 +140,13 @@ class ItemController extends Controller
                 'length_per_koli' => $item->length_per_koli,
                 'width_per_koli' => $item->width_per_koli,
                 'height_per_koli' => $item->height_per_koli,
+                'koli_sizes' => $item->koliSizes->map(fn (ItemKoliSize $size) => [
+                    'qty_per_koli' => (int) $size->qty_per_koli,
+                    'weight_per_koli' => $size->weight_per_koli,
+                    'length_per_koli' => $size->length_per_koli,
+                    'width_per_koli' => $size->width_per_koli,
+                    'height_per_koli' => $size->height_per_koli,
+                ])->values()->all(),
                 'bundle_components' => $item->bundleComponents->map(fn ($row) => [
                     'component_item_id' => (int) $row->component_item_id,
                     'required_qty' => (int) $row->required_qty,
@@ -375,6 +385,12 @@ class ItemController extends Controller
             'length_per_koli' => ['nullable', 'numeric', 'gt:0', 'max:'.Item::MAX_DIMENSION_CM],
             'width_per_koli' => ['nullable', 'numeric', 'gt:0', 'max:'.Item::MAX_DIMENSION_CM],
             'height_per_koli' => ['nullable', 'numeric', 'gt:0', 'max:'.Item::MAX_DIMENSION_CM],
+            'koli_sizes' => ['nullable', 'array', 'max:50'],
+            'koli_sizes.*.qty_per_koli' => ['nullable', 'integer', 'min:1', 'max:4294967295'],
+            'koli_sizes.*.weight_per_koli' => ['nullable', 'numeric', 'min:0', 'max:9999999.999'],
+            'koli_sizes.*.length_per_koli' => ['nullable', 'numeric', 'gt:0', 'max:'.Item::MAX_DIMENSION_CM],
+            'koli_sizes.*.width_per_koli' => ['nullable', 'numeric', 'gt:0', 'max:'.Item::MAX_DIMENSION_CM],
+            'koli_sizes.*.height_per_koli' => ['nullable', 'numeric', 'gt:0', 'max:'.Item::MAX_DIMENSION_CM],
             'bundle_components' => ['nullable', 'array'],
             'bundle_components.*.component_item_id' => ['nullable', 'integer', 'exists:items,id'],
             'bundle_components.*.required_qty' => ['nullable', 'integer', 'min:1'],
@@ -400,8 +416,13 @@ class ItemController extends Controller
 
         $bundleComponents = $validated['bundle_components'] ?? [];
         $externalBarcodes = $validated['external_barcodes'] ?? [];
+        // Daftar isi/koli lain hanya disinkronkan bila dikirim dari form item.
+        $koliSizes = $request->boolean('koli_sizes_present')
+            ? $this->normalizeKoliSizeRows($validated['koli_sizes'] ?? [], (int) ($validated['koli_qty'] ?? 0))
+            : null;
         unset($validated['bundle_components']);
         unset($validated['external_barcodes']);
+        unset($validated['koli_sizes']);
 
         if (($validated['item_type'] ?? Item::TYPE_SINGLE) === Item::TYPE_BUNDLE) {
             $this->normalizeBundlePayload($validated);
@@ -419,6 +440,7 @@ class ItemController extends Controller
             $item = Item::create($validated);
             BundleService::syncComponents($item, $bundleComponents);
             $this->syncExternalBarcodes($item, $externalBarcodes);
+            $this->syncKoliSizes($item, $koliSizes);
 
             if ($item->isSingle()) {
                 $warehouseId = WarehouseService::defaultWarehouseId();
@@ -491,6 +513,12 @@ class ItemController extends Controller
             'length_per_koli' => ['nullable', 'numeric', 'gt:0', 'max:'.Item::MAX_DIMENSION_CM],
             'width_per_koli' => ['nullable', 'numeric', 'gt:0', 'max:'.Item::MAX_DIMENSION_CM],
             'height_per_koli' => ['nullable', 'numeric', 'gt:0', 'max:'.Item::MAX_DIMENSION_CM],
+            'koli_sizes' => ['nullable', 'array', 'max:50'],
+            'koli_sizes.*.qty_per_koli' => ['nullable', 'integer', 'min:1', 'max:4294967295'],
+            'koli_sizes.*.weight_per_koli' => ['nullable', 'numeric', 'min:0', 'max:9999999.999'],
+            'koli_sizes.*.length_per_koli' => ['nullable', 'numeric', 'gt:0', 'max:'.Item::MAX_DIMENSION_CM],
+            'koli_sizes.*.width_per_koli' => ['nullable', 'numeric', 'gt:0', 'max:'.Item::MAX_DIMENSION_CM],
+            'koli_sizes.*.height_per_koli' => ['nullable', 'numeric', 'gt:0', 'max:'.Item::MAX_DIMENSION_CM],
             'bundle_components' => ['nullable', 'array'],
             'bundle_components.*.component_item_id' => ['nullable', 'integer', 'exists:items,id'],
             'bundle_components.*.required_qty' => ['nullable', 'integer', 'min:1'],
@@ -516,8 +544,13 @@ class ItemController extends Controller
 
         $bundleComponents = $validated['bundle_components'] ?? [];
         $externalBarcodes = $validated['external_barcodes'] ?? [];
+        // Daftar isi/koli lain hanya disinkronkan bila dikirim dari form item.
+        $koliSizes = $request->boolean('koli_sizes_present')
+            ? $this->normalizeKoliSizeRows($validated['koli_sizes'] ?? [], (int) ($validated['koli_qty'] ?? 0))
+            : null;
         unset($validated['bundle_components']);
         unset($validated['external_barcodes']);
+        unset($validated['koli_sizes']);
 
         $switchingToBundle = $item->isSingle() && ($validated['item_type'] ?? Item::TYPE_SINGLE) === Item::TYPE_BUNDLE;
         $switchingToSingle = $item->isBundle() && ($validated['item_type'] ?? Item::TYPE_SINGLE) === Item::TYPE_SINGLE;
@@ -544,6 +577,7 @@ class ItemController extends Controller
             $item->update($validated);
             BundleService::syncComponents($item->fresh(), $bundleComponents);
             $this->syncExternalBarcodes($item->fresh(), $externalBarcodes);
+            $this->syncKoliSizes($item->fresh(), $koliSizes);
 
             if ($switchingToSingle) {
                 ItemStock::firstOrCreate(
@@ -1215,6 +1249,82 @@ class ItemController extends Controller
         }
     }
 
+
+    /**
+     * Rapikan baris isi/koli lain: buang baris kosong & isi standar, tolak isi duplikat, hitung CBM dari P × L × T.
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    private function normalizeKoliSizeRows(array $rows, int $standardQty): array
+    {
+        $result = [];
+        foreach (array_values($rows) as $idx => $row) {
+            $qty = (int) ($row['qty_per_koli'] ?? 0);
+            if ($qty < 1) {
+                continue;
+            }
+            if ($qty === $standardQty) {
+                throw ValidationException::withMessages([
+                    "koli_sizes.$idx.qty_per_koli" => "Isi/koli $qty sama dengan isi standar. Berat & dimensinya diisi di kolom standar.",
+                    'koli_sizes' => "Isi/koli $qty sama dengan isi standar. Berat & dimensinya diisi di kolom standar.",
+                ]);
+            }
+            if (isset($result[$qty])) {
+                throw ValidationException::withMessages([
+                    'koli_sizes' => "Isi/koli $qty tercatat lebih dari sekali.",
+                ]);
+            }
+
+            $clean = fn ($value) => ($value === null || trim((string) $value) === '') ? null : trim((string) $value);
+            $dims = [$clean($row['length_per_koli'] ?? null), $clean($row['width_per_koli'] ?? null), $clean($row['height_per_koli'] ?? null)];
+            $filled = count(array_filter($dims, fn ($v) => $v !== null));
+            if ($filled > 0 && $filled < 3) {
+                throw ValidationException::withMessages([
+                    'koli_sizes' => "Isi panjang, lebar, dan tinggi untuk isi/koli $qty lengkap, atau kosongkan ketiganya.",
+                ]);
+            }
+            $volume = Item::volumeFromDimensions(...$dims);
+            if ($volume !== null && $volume > Item::MAX_VOLUME_CM3) {
+                throw ValidationException::withMessages([
+                    'koli_sizes' => "Volume isi/koli $qty dari panjang × lebar × tinggi terlalu besar.",
+                ]);
+            }
+
+            $result[$qty] = [
+                'qty_per_koli' => $qty,
+                'weight_per_koli' => $clean($row['weight_per_koli'] ?? null),
+                'length_per_koli' => $dims[0],
+                'width_per_koli' => $dims[1],
+                'height_per_koli' => $dims[2],
+                'cbm_per_koli' => $volume !== null ? Item::cm3ToCbm($volume) : null,
+            ];
+        }
+
+        return array_values($result);
+    }
+
+    /** @param  array<int, array<string, mixed>>|null  $rows  null = tidak diubah */
+    private function syncKoliSizes(Item $item, ?array $rows): void
+    {
+        if ($rows === null) {
+            return;
+        }
+        if ($item->isBundle()) {
+            $item->koliSizes()->delete();
+
+            return;
+        }
+
+        $keep = [];
+        foreach ($rows as $row) {
+            $size = ItemKoliSize::updateOrCreate(
+                ['item_id' => $item->id, 'qty_per_koli' => $row['qty_per_koli']],
+                $row
+            );
+            $keep[] = $size->id;
+        }
+        ItemKoliSize::where('item_id', $item->id)->whereNotIn('id', $keep ?: [0])->delete();
+    }
 
     private function normalizeBundlePayload(array &$validated): void
     {

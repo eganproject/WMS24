@@ -125,16 +125,20 @@
                 </thead>
                 <tbody>
                     @foreach($transfer->items as $row)
+                        @php
+                            $rowBreakdown = $row->koliBreakdown();
+                            $rowSize = \App\Support\KoliBreakdown::uniformSize($rowBreakdown);
+                        @endphp
                         <tr>
                             <td>{{ $row->item?->sku }} - {{ $row->item?->name }}</td>
                             <td>{{ $row->qty }}</td>
-                            <td>{{ $formatKoli($row->qty, $row->item?->koli_qty) ?: '-' }}</td>
+                            <td>{{ \App\Support\KoliBreakdown::documentLabel($rowBreakdown, (int) $row->qty) ?: '-' }}</td>
                             <td>{{ $row->qty_ok }}</td>
-                            <td>{{ $formatKoli($row->qty_ok, $row->item?->koli_qty) ?: '-' }}</td>
+                            <td>{{ $formatKoli($row->qty_ok, $rowSize) ?: '-' }}</td>
                             <td>{{ $row->qty_reject }}</td>
-                            <td>{{ $formatKoli($row->qty_reject, $row->item?->koli_qty) ?: '-' }}</td>
+                            <td>{{ $formatKoli($row->qty_reject, $rowSize) ?: '-' }}</td>
                             <td>{{ (int) ($row->qty_short ?? 0) }}</td>
-                            <td>{{ $formatKoli($row->qty_short ?? 0, $row->item?->koli_qty) ?: '-' }}</td>
+                            <td>{{ $formatKoli($row->qty_short ?? 0, $rowSize) ?: '-' }}</td>
                             <td>{{ $row->note ?? '-' }}</td>
                             <td>{{ $row->qc_note ?? '-' }}</td>
                         </tr>

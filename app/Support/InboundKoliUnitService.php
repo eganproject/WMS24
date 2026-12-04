@@ -38,40 +38,62 @@ class InboundKoliUnitService
             return collect();
         }
 
-        $qty = (int) ($row->qty ?? 0);
-        $koli = (int) ($row->koli ?? 0);
-        if ($qty <= 0 || $koli <= 0 || $qty % $koli !== 0) {
+        // Isi tiap koli berurutan sesuai rincian, contoh [24, 24, ..., 20, 20].
+        $sizes = KoliBreakdown::unitSizes($row->koliBreakdown());
+        if ($sizes === []) {
             return collect();
         }
 
-        $qtyPerKoli = (int) ($qty / $koli);
+        $qrMode = (bool) $transaction->scanSession?->isQrMode();
+        $isCompleted = ($transaction->status ?? '') === InboundScanStatus::COMPLETED;
+        $receivedKoli = $qrMode ? null : $this->receivedKoliFor($transaction, $row);
         $units = collect();
-        $receivedKoli = $this->receivedKoliFor($transaction, $row);
 
-        for ($no = 1; $no <= $koli; $no++) {
+        foreach ($sizes as $index => $qtyPerKoli) {
+            $no = $index + 1;
             $unit = InboundKoliUnit::firstOrNew([
                 'inbound_item_id' => $row->id,
                 'koli_no' => $no,
             ]);
+            $isOpen = !$unit->exists || in_array((string) $unit->status, [InboundKoliUnit::STATUS_AVAILABLE, InboundKoliUnit::STATUS_NOT_RECEIVED, ''], true);
 
             $unit->fill([
                 'code' => $this->codeFor($transaction, $row, $no),
                 'inbound_transaction_id' => $transaction->id,
                 'item_id' => $row->item_id,
                 'sku' => (string) $item->sku,
-                'qty_per_koli' => $qtyPerKoli,
-                'qty' => $qtyPerKoli,
             ]);
 
-            if (!$unit->exists || in_array((string) $unit->status, [InboundKoliUnit::STATUS_AVAILABLE, InboundKoliUnit::STATUS_NOT_RECEIVED, ''], true)) {
-                $unit->status = $receivedKoli === null || $no <= $receivedKoli
-                    ? InboundKoliUnit::STATUS_AVAILABLE
-                    : InboundKoliUnit::STATUS_NOT_RECEIVED;
+            if ($isOpen) {
+                // Isi koli yang sudah dipakai transfer/order tidak diubah lagi.
+                $unit->qty_per_koli = $qtyPerKoli;
+                $unit->qty = $qtyPerKoli;
+
+                if ($qrMode) {
+                    // Mode QR: koli diterima = QR yang benar-benar discan.
+                    $unit->status = !$isCompleted || $unit->scanned_at
+                        ? InboundKoliUnit::STATUS_AVAILABLE
+                        : InboundKoliUnit::STATUS_NOT_RECEIVED;
+                } else {
+                    $unit->status = $receivedKoli === null || $no <= $receivedKoli
+                        ? InboundKoliUnit::STATUS_AVAILABLE
+                        : InboundKoliUnit::STATUS_NOT_RECEIVED;
+                }
             }
 
             $unit->save();
             $units->push($unit);
         }
+
+        // Koli berlebih dari rincian sebelumnya (belum pernah discan/dipakai) dibuang.
+        InboundKoliUnit::query()
+            ->where('inbound_item_id', $row->id)
+            ->where('koli_no', '>', count($sizes))
+            ->whereIn('status', [InboundKoliUnit::STATUS_AVAILABLE, InboundKoliUnit::STATUS_NOT_RECEIVED])
+            ->whereNull('scanned_at')
+            ->whereNull('reserved_transfer_id')
+            ->whereNull('reserved_outbound_id')
+            ->delete();
 
         return $units;
     }

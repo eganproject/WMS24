@@ -21,7 +21,18 @@ class InboundScanSession extends Model
         'reset_by',
         'reset_at',
         'reset_reason',
+        'scan_mode',
     ];
+
+    /** Sesi baru: koli wajib discan lewat QR, tiap QR hanya sekali. */
+    public const MODE_QR = 'qr';
+    /** Sesi yang sudah ada sebelum multi isi/koli: alur scan lama. */
+    public const MODE_LEGACY = 'legacy';
+
+    public function isQrMode(): bool
+    {
+        return ($this->scan_mode ?? self::MODE_LEGACY) === self::MODE_QR;
+    }
 
     protected $casts = [
         'started_at' => 'datetime',

@@ -193,6 +193,11 @@ class Item extends Model
         return $this->location?->code ?? (string) ($this->address ?? '');
     }
 
+    public function koliSizes()
+    {
+        return $this->hasMany(ItemKoliSize::class, 'item_id')->orderBy('qty_per_koli');
+    }
+
     public function bundleComponents()
     {
         return $this->hasMany(ItemBundleComponent::class, 'bundle_item_id');

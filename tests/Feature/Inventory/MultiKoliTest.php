@@ -317,6 +317,36 @@ class MultiKoliTest extends TestCase
             ->assertJsonPath('data.0.gb_koli_mismatch', true);
     }
 
+    public function test_report_can_mark_stale_qr_missing_without_touching_stock(): void
+    {
+        $item = $this->createItem('MK-RPT-2', 24);
+        $this->setStock($this->main, $item, 20);
+        [$stale, $kept] = $this->receiveUnits($item, [24, 24]);
+        $this->assertTrue(GbKoliStock::forItem($item->id)['mismatch']);
+
+        $this->actingAs($this->user)
+            ->postJson(route('admin.reports.gb-koli.update'), ['action' => 'missing', 'unit_ids' => [$stale->id]])
+            ->assertStatus(422);
+
+        $this->actingAs($this->user)
+            ->postJson(route('admin.reports.gb-koli.update'), ['action' => 'missing', 'unit_ids' => [$stale->id, $kept->id], 'reason' => 'Cek fisik: dus sudah tidak ada'])
+            ->assertOk();
+
+        $this->assertSame(InboundKoliUnit::STATUS_MISSING, $stale->fresh()->status);
+        $this->assertSame('Cek fisik: dus sudah tidak ada', $stale->fresh()->missing_reason);
+        $gb = GbKoliStock::forItem($item->id);
+        $this->assertFalse($gb['mismatch']);
+        $this->assertSame(20, $gb['untracked_qty']);
+        $this->assertSame(20, $this->stock($this->main, $item));
+        $this->assertSame(0, StockMutation::count());
+
+        $this->actingAs($this->user)
+            ->postJson(route('admin.reports.gb-koli.update'), ['action' => 'restore', 'unit_ids' => [$kept->id]])
+            ->assertOk();
+        $this->assertSame(InboundKoliUnit::STATUS_AVAILABLE, $kept->fresh()->status);
+        $this->assertNull($kept->fresh()->missing_at);
+    }
+
     public function test_item_form_syncs_other_koli_sizes(): void
     {
         // Route model binding butuh middleware; cukup lewati cek menu.

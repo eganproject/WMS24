@@ -24,6 +24,7 @@ class GbKoliReportController extends Controller
         InboundKoliUnit::STATUS_SHIPPED => 'Keluar utuh (order manual)',
         InboundKoliUnit::STATUS_OPENED => 'Dibuka (order manual)',
         InboundKoliUnit::STATUS_NOT_RECEIVED => 'Tidak diterima',
+        InboundKoliUnit::STATUS_MISSING => 'Dinyatakan tidak ada',
     ];
 
     public function index()
@@ -33,6 +34,8 @@ class GbKoliReportController extends Controller
         return view('admin.reports.gb-koli.index', [
             'dataUrl' => route('admin.reports.gb-koli.data'),
             'unitsUrl' => route('admin.reports.gb-koli.units', ['item' => ':id']),
+            'updateUrl' => route('admin.reports.gb-koli.update'),
+            'canUpdate' => auth()->user() && \App\Support\Permission::can(auth()->user(), 'admin.reports.gb-koli.index', 'update'),
             'warehouseLabel' => Warehouse::where('id', $warehouseId)->value('name') ?? 'Gudang Besar',
         ]);
     }
@@ -110,6 +113,63 @@ class GbKoliReportController extends Controller
         ]);
     }
 
+    /**
+     * Tandai QR koli yang dusnya sudah tidak ada di gudang (hasil cek fisik), atau batalkan tanda itu.
+     * Hanya status QR yang berubah; stok pcs dan mutasi tidak disentuh.
+     */
+    public function update(Request $request)
+    {
+        $validated = $request->validate([
+            'action' => ['required', 'in:missing,restore'],
+            'unit_ids' => ['required', 'array', 'min:1', 'max:500'],
+            'unit_ids.*' => ['integer', 'distinct'],
+            'reason' => ['nullable', 'string', 'max:500'],
+        ]);
+        $reason = trim((string) ($validated['reason'] ?? ''));
+        if ($validated['action'] === 'missing' && $reason === '') {
+            return response()->json(['message' => 'Alasan wajib diisi.'], 422);
+        }
+
+        $warehouseId = WarehouseService::defaultWarehouseId();
+        $fromStatus = $validated['action'] === 'missing' ? InboundKoliUnit::STATUS_AVAILABLE : InboundKoliUnit::STATUS_MISSING;
+
+        $updated = \Illuminate\Support\Facades\DB::transaction(function () use ($validated, $warehouseId, $fromStatus, $reason) {
+            $units = InboundKoliUnit::query()
+                ->whereIn('id', $validated['unit_ids'])
+                ->whereHas('transaction', fn ($q) => $q->where('warehouse_id', $warehouseId))
+                ->lockForUpdate()
+                ->get();
+
+            if ($units->count() !== count($validated['unit_ids'])
+                || $units->contains(fn ($unit) => $unit->status !== $fromStatus || $unit->reserved_outbound_id || $unit->reserved_transfer_id)) {
+                return null;
+            }
+
+            foreach ($units as $unit) {
+                $unit->fill($validated['action'] === 'missing'
+                    ? ['status' => InboundKoliUnit::STATUS_MISSING, 'missing_reason' => $reason, 'missing_at' => now(), 'missing_by' => auth()->id()]
+                    : ['status' => InboundKoliUnit::STATUS_AVAILABLE, 'missing_reason' => null, 'missing_at' => null, 'missing_by' => null]
+                )->save();
+            }
+
+            return $units->count();
+        });
+
+        if ($updated === null) {
+            return response()->json([
+                'message' => $validated['action'] === 'missing'
+                    ? 'Hanya QR koli Gudang Besar berstatus tersedia (tidak sedang dipakai transfer/order) yang bisa ditandai tidak ada.'
+                    : 'Hanya QR koli berstatus "dinyatakan tidak ada" yang bisa dikembalikan.',
+            ], 422);
+        }
+
+        return response()->json([
+            'message' => $validated['action'] === 'missing'
+                ? "{$updated} QR koli ditandai sudah tidak ada. Stok pcs tidak berubah."
+                : "{$updated} QR koli dikembalikan menjadi tersedia.",
+        ]);
+    }
+
     /** Riwayat status QR koli penerimaan Gudang Besar untuk satu SKU. */
     public function units(int $item)
     {
@@ -135,7 +195,10 @@ class GbKoliReportController extends Controller
             'sku' => $item->sku,
             'name' => $item->name,
             'units' => $units->map(fn (InboundKoliUnit $unit) => [
+                'id' => (int) $unit->id,
                 'code' => $unit->code,
+                'missing_reason' => $unit->missing_reason,
+                'missing_at' => $unit->missing_at?->format('Y-m-d H:i'),
                 'inbound_code' => $unit->transaction?->code ?? '-',
                 'inbound_at' => $unit->transaction?->transacted_at?->format('Y-m-d') ?? '-',
                 'koli_no' => (int) $unit->koli_no,

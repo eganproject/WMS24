@@ -60,9 +60,19 @@
                 <button type="button" class="btn btn-sm btn-icon btn-active-color-primary" data-bs-dismiss="modal"><span class="svg-icon svg-icon-1">&times;</span></button>
             </div>
             <div class="modal-body">
+                @if($canUpdate)
+                    <div class="alert alert-light-warning fs-7 mb-4">
+                        Cek fisik dulu. Bila dus dengan QR tertentu sudah tidak ada di gudang, centang QR-nya lalu tandai "tidak ada". Bila dusnya ternyata masih ada, perbaiki stok pcs lewat opname/penyesuaian stok. Tindakan di sini hanya mengubah status QR, stok pcs tidak berubah.
+                    </div>
+                    <div class="d-flex flex-wrap gap-2 mb-4">
+                        <input type="text" class="form-control form-control-solid flex-grow-1" id="gb_koli_reason" maxlength="500" placeholder="Alasan (wajib untuk tandai tidak ada), contoh: cek fisik 4 Des, dus sudah dipindah tanpa scan" />
+                        <button type="button" class="btn btn-warning" id="btn_mark_missing">Tandai tidak ada</button>
+                        <button type="button" class="btn btn-light" id="btn_restore">Kembalikan tersedia</button>
+                    </div>
+                @endif
                 <div class="table-responsive" style="max-height:60vh;">
                     <table class="table table-row-dashed align-middle fs-7 gy-3">
-                        <thead><tr class="text-gray-400 fw-bolder text-uppercase"><th>QR Koli</th><th>Inbound</th><th class="text-end">Koli</th><th class="text-end">Isi</th><th>Status</th><th>Referensi</th></tr></thead>
+                        <thead><tr class="text-gray-400 fw-bolder text-uppercase">@if($canUpdate)<th></th>@endif<th>QR Koli</th><th>Inbound</th><th class="text-end">Koli</th><th class="text-end">Isi</th><th>Status</th><th>Referensi</th></tr></thead>
                         <tbody id="gb_koli_units_body"></tbody>
                     </table>
                 </div>
@@ -80,6 +90,10 @@ document.addEventListener('DOMContentLoaded', () => {
     const typeEl = document.getElementById('filter_type');
     const resetEl = document.getElementById('filter_reset');
     const unitsUrl = @json($unitsUrl);
+    const updateUrl = @json($updateUrl);
+    const canUpdate = @json($canUpdate);
+    const csrfToken = '{{ csrf_token() }}';
+    let currentItemId = null;
     const modalEl = document.getElementById('gb_koli_units_modal');
     const modal = modalEl && window.bootstrap ? new bootstrap.Modal(modalEl) : null;
     if (!tableEl.length || !$.fn.DataTable) return;
@@ -88,7 +102,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const num = (value) => Number(value || 0).toLocaleString('id-ID');
     const statusBadge = {
         available: 'badge-light-success', reserved: 'badge-light-primary', completed: 'badge-light-info',
-        shipped: 'badge-light-dark', opened: 'badge-light-warning', not_received: 'badge-light-danger',
+        shipped: 'badge-light-dark', opened: 'badge-light-warning', not_received: 'badge-light-danger', missing: 'badge-light-danger',
     };
 
     const table = tableEl.DataTable({
@@ -117,11 +131,11 @@ document.addEventListener('DOMContentLoaded', () => {
         ],
     });
 
-    tableEl.on('click', '.btn-units', async (e) => {
-        const id = e.currentTarget.getAttribute('data-id');
+    const colspan = canUpdate ? 7 : 6;
+    const loadUnits = async (id) => {
+        currentItemId = id;
         const body = document.getElementById('gb_koli_units_body');
-        body.innerHTML = '<tr><td colspan="6" class="text-center text-muted">Loading...</td></tr>';
-        modal?.show();
+        body.innerHTML = `<tr><td colspan="${colspan}" class="text-center text-muted">Loading...</td></tr>`;
         try {
             const res = await fetch(unitsUrl.replace(':id', id), { headers: { 'Accept': 'application/json' } });
             const json = await res.json();
@@ -129,17 +143,57 @@ document.addEventListener('DOMContentLoaded', () => {
             const units = json.units || [];
             body.innerHTML = units.length ? units.map((u) => `
                 <tr>
+                    ${canUpdate ? `<td>${['available', 'missing'].includes(u.status) ? `<input type="checkbox" class="form-check-input unit-check" value="${u.id}" data-status="${u.status}" />` : ''}</td>` : ''}
                     <td class="fw-semibold">${text(u.code)}</td>
                     <td>${text(u.inbound_code)}<div class="text-muted fs-8">${text(u.inbound_at)}</div></td>
                     <td class="text-end">${num(u.koli_no)}</td>
                     <td class="text-end">${num(u.qty)}</td>
                     <td><span class="badge ${statusBadge[u.status] || 'badge-light'}">${text(u.status_label)}</span></td>
-                    <td>${text(u.reference)}</td>
-                </tr>`).join('') : '<tr><td colspan="6" class="text-center text-muted">Belum ada QR koli penerimaan untuk SKU ini.</td></tr>';
+                    <td>${text(u.reference)}${u.missing_reason ? `<div class="text-muted fs-8">${text(u.missing_at || '')} ${text(u.missing_reason)}</div>` : ''}</td>
+                </tr>`).join('') : `<tr><td colspan="${colspan}" class="text-center text-muted">Belum ada QR koli penerimaan untuk SKU ini.</td></tr>`;
         } catch (err) {
-            body.innerHTML = '<tr><td colspan="6" class="text-center text-danger">Gagal memuat riwayat QR.</td></tr>';
+            body.innerHTML = `<tr><td colspan="${colspan}" class="text-center text-danger">Gagal memuat riwayat QR.</td></tr>`;
         }
+    };
+
+    tableEl.on('click', '.btn-units', (e) => {
+        modal?.show();
+        loadUnits(e.currentTarget.getAttribute('data-id'));
     });
+
+    const updateUnits = async (action) => {
+        const checked = Array.from(document.querySelectorAll('#gb_koli_units_body .unit-check:checked'));
+        const wantStatus = action === 'missing' ? 'available' : 'missing';
+        const ids = checked.filter((el) => el.dataset.status === wantStatus).map((el) => Number(el.value));
+        if (!ids.length) {
+            Swal.fire('Info', action === 'missing' ? 'Centang QR berstatus tersedia yang dusnya sudah tidak ada.' : 'Centang QR berstatus dinyatakan tidak ada.', 'info');
+            return;
+        }
+        const reason = (document.getElementById('gb_koli_reason')?.value || '').trim();
+        if (action === 'missing' && !reason) {
+            Swal.fire('Info', 'Alasan wajib diisi.', 'info');
+            return;
+        }
+        const confirm = await Swal.fire({
+            icon: 'warning', showCancelButton: true, cancelButtonText: 'Batal',
+            text: action === 'missing' ? `Tandai ${ids.length} QR koli sudah tidak ada di gudang? Stok pcs tidak berubah.` : `Kembalikan ${ids.length} QR koli menjadi tersedia?`,
+            confirmButtonText: 'Ya, lanjutkan',
+        });
+        if (!confirm.isConfirmed) return;
+        const res = await fetch(updateUrl, {
+            method: 'POST',
+            headers: { 'Accept': 'application/json', 'Content-Type': 'application/json', 'X-CSRF-TOKEN': csrfToken },
+            body: JSON.stringify({ action, unit_ids: ids, reason }),
+        });
+        const json = await res.json().catch(() => ({}));
+        Swal.fire(res.ok ? 'Berhasil' : 'Error', json.message || (res.ok ? 'Berhasil' : 'Gagal menyimpan'), res.ok ? 'success' : 'error');
+        if (res.ok) {
+            loadUnits(currentItemId);
+            table.ajax.reload(null, false);
+        }
+    };
+    document.getElementById('btn_mark_missing')?.addEventListener('click', () => updateUnits('missing'));
+    document.getElementById('btn_restore')?.addEventListener('click', () => updateUnits('restore'));
 
     let timer;
     searchEl.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(() => table.ajax.reload(), 350); });

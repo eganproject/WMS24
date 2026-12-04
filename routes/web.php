@@ -542,6 +542,7 @@ Route::middleware(['auth', 'verified', 'menu.permission'])->prefix('admin')->as(
         Route::get('/gb-koli', [GbKoliReportController::class, 'index'])->name('gb-koli.index');
         Route::get('/gb-koli/data', [GbKoliReportController::class, 'data'])->name('gb-koli.data');
         Route::get('/gb-koli/items/{item}/units', [GbKoliReportController::class, 'units'])->name('gb-koli.units');
+        Route::post('/gb-koli/units', [GbKoliReportController::class, 'update'])->name('gb-koli.update');
         Route::get('/stock-balance', [StockBalanceReportController::class, 'index'])->name('stock-balance.index');
         Route::get('/stock-balance/data', [StockBalanceReportController::class, 'data'])->name('stock-balance.data');
         Route::get('/stock-balance/export', [StockBalanceReportController::class, 'export'])->name('stock-balance.export');

@@ -222,6 +222,7 @@ class StockTransferController extends Controller
                 DB::rollBack();
                 return response()->json(['message' => match ((string) $unit->status) {
                     InboundKoliUnit::STATUS_SHIPPED, InboundKoliUnit::STATUS_OPENED => 'QR dus inbound ini sudah keluar lewat order manual.',
+                    InboundKoliUnit::STATUS_MISSING => 'QR koli ini ditandai sudah tidak ada di gudang. Bila dusnya ditemukan, kembalikan statusnya di laporan Rincian Koli Gudang Besar.',
                     default => (int) ($unit->reserved_outbound_id ?? 0) > 0
                         ? 'QR dus inbound ini sedang dipakai pada order manual.'
                         : 'QR dus inbound sudah dipakai pada transfer lain.',

@@ -57,6 +57,10 @@ return new class extends Migration {
                 $table->timestamp('scanned_at')->nullable();
                 $table->foreignId('scanned_by')->nullable()->constrained('users')->nullOnDelete();
                 $table->foreignId('reserved_outbound_id')->nullable()->constrained('outbound_transactions')->nullOnDelete();
+                // QR koli yang dusnya dinyatakan sudah tidak ada di gudang (pembersihan data lama). Stok tidak diubah.
+                $table->string('missing_reason', 500)->nullable();
+                $table->timestamp('missing_at')->nullable();
+                $table->foreignId('missing_by')->nullable()->constrained('users')->nullOnDelete();
             });
         }
 
@@ -99,6 +103,8 @@ return new class extends Migration {
 
         if (Schema::hasColumn('inbound_koli_units', 'scanned_at')) {
             Schema::table('inbound_koli_units', function (Blueprint $table) {
+                $table->dropConstrainedForeignId('missing_by');
+                $table->dropColumn(['missing_reason', 'missing_at']);
                 $table->dropConstrainedForeignId('reserved_outbound_id');
                 $table->dropConstrainedForeignId('scanned_by');
                 $table->dropColumn('scanned_at');

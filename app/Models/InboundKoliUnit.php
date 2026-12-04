@@ -17,6 +17,8 @@ class InboundKoliUnit extends Model
     public const STATUS_SHIPPED = 'shipped';
     /** Dus dibuka saat order manual Gudang Besar; sisanya menjadi stok tanpa rincian koli. */
     public const STATUS_OPENED = 'opened';
+    /** Dus dinyatakan sudah tidak ada di gudang (cek fisik); hanya status QR, stok pcs tidak diubah. */
+    public const STATUS_MISSING = 'missing';
 
     protected $fillable = [
         'code',
@@ -32,6 +34,9 @@ class InboundKoliUnit extends Model
         'reserved_outbound_id',
         'scanned_at',
         'scanned_by',
+        'missing_reason',
+        'missing_at',
+        'missing_by',
     ];
 
     protected $casts = [
@@ -39,6 +44,7 @@ class InboundKoliUnit extends Model
         'qty_per_koli' => 'integer',
         'qty' => 'integer',
         'scanned_at' => 'datetime',
+        'missing_at' => 'datetime',
     ];
 
     public function transaction()

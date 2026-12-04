@@ -475,6 +475,7 @@ class OutboundManualQcController extends Controller
             return response()->json(['message' => match ((string) $unit->status) {
                 InboundKoliUnit::STATUS_NOT_RECEIVED => 'QR koli ini tidak tercatat diterima saat penerimaan.',
                 InboundKoliUnit::STATUS_SHIPPED, InboundKoliUnit::STATUS_OPENED => 'QR koli ini sudah keluar lewat order manual lain.',
+                InboundKoliUnit::STATUS_MISSING => 'QR koli ini ditandai sudah tidak ada di gudang. Bila dusnya ditemukan, kembalikan statusnya di laporan Rincian Koli Gudang Besar.',
                 InboundKoliUnit::STATUS_COMPLETED => 'QR koli ini sudah dipindah lewat transfer gudang.',
                 default => (int) ($unit->reserved_outbound_id ?? 0) > 0
                     ? 'QR koli ini sedang dipakai order manual lain.'

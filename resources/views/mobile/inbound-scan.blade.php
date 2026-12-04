@@ -210,7 +210,7 @@
     </div>
 
     <div class="card">
-        <div class="section-title">Scan SKU</div>
+        <div class="section-title" id="scan_section_title">Scan SKU</div>
         <div class="muted" id="scan_unit_hint">Setiap scan SKU dihitung sebagai 1 koli.</div>
         <div class="scan-actions">
             <div class="scan-row">
@@ -498,6 +498,9 @@
         state.transaction = transaction || null;
         if (!transaction) {
             if (el.scanUnitHint) el.scanUnitHint.textContent = 'Setiap scan SKU dihitung sebagai 1 koli.';
+            const scanTitleEl = document.getElementById('scan_section_title');
+            if (scanTitleEl) scanTitleEl.textContent = 'Scan SKU';
+            if (el.skuCode) el.skuCode.placeholder = 'Scan SKU';
             if (el.btnScanSku) el.btnScanSku.textContent = 'Tambah 1 Koli';
             el.resultCard.style.display = 'none';
             el.btnCompleteInbound.disabled = true;
@@ -513,11 +516,17 @@
         const items = Array.isArray(transaction.items) ? transaction.items : [];
         const isReturn = transaction.type === 'return';
         const scanUnitLabel = isReturn ? 'Unit' : 'Koli';
+        const qrRequired = !isReturn && !!transaction.qr_required;
         if (el.scanUnitHint) {
             el.scanUnitHint.textContent = isReturn
                 ? 'Setiap scan dihitung sebagai 1 unit sesuai satuan dokumen (Koli atau PCS).'
-                : 'Setiap scan SKU dihitung sebagai 1 koli.';
+                : (qrRequired
+                    ? 'Scan QR koli pada label dus. Isi tiap dus dibaca dari QR-nya, barcode SKU ditolak.'
+                    : 'Setiap scan SKU dihitung sebagai 1 koli.');
         }
+        const scanTitle = document.getElementById('scan_section_title');
+        if (scanTitle) scanTitle.textContent = qrRequired ? 'Scan QR Koli' : 'Scan SKU';
+        if (el.skuCode) el.skuCode.placeholder = qrRequired ? 'Scan QR koli' : 'Scan SKU';
         if (el.btnScanSku) el.btnScanSku.textContent = isReturn ? 'Tambah 1 Unit' : 'Tambah 1 Koli';
         const meta = [
             transaction.warehouse ? `Gudang: ${transaction.warehouse}` : null,
@@ -621,7 +630,7 @@
             } else {
                 setStatus(el.scanStatus, tx?.type === 'return'
                     ? 'Scan SKU untuk menambah 1 unit.'
-                    : 'Scan SKU untuk menambah 1 koli.', 'muted');
+                    : (tx?.qr_required ? 'Scan QR koli pada label dus untuk menambah 1 koli.' : 'Scan SKU untuk menambah 1 koli.'), 'muted');
                 el.skuCode.focus();
             }
         } catch (error) {
